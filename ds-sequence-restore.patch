@@ -1,0 +1,82 @@
+diff --git a/backend/docs/backup-recovery.md b/backend/docs/backup-recovery.md
+index 6625668..5f90b2a 100644
+--- a/backend/docs/backup-recovery.md
++++ b/backend/docs/backup-recovery.md
+@@ -43,7 +43,7 @@ or `POST /api/internal/backups/run` with header `x-backup-cron-secret: $BACKUP_C
+ 
+ The catalog records `lastCronAt`. Recovery readiness treats the scheduler as verified only when that stamp is recent (48 hours). Missed runs, last errors, and duplicate same-day slots are tracked in settings (`lastDailyAt` / `lastWeeklyAt` / `lastMonthlyAt`). Failures notify administrators through the existing admin notification channel.
+ 
+-Default daily time: 02:00 Asia/Manila.
++Default daily time: 02:00 Asia/Manila. On the 1st of the month, monthly is a separate slot from daily. Same-slot duplicate protection is per Manila date, not per clock timestamp.
+ 
+ ## Restore (disposable drill)
+ 
+@@ -71,6 +71,6 @@ Do not run these against production from an unattended agent.
+ 
+ - Patient portal documents, prescription PDFs, and X-rays open for the same patient ids as the backup.
+ - File checksums match the manifest.
+-- Sequences and foreign keys load (PostgreSQL dump test restore covers dump archives).
++- Sequences and foreign keys load. A .dsb restore now advances owned SERIAL/IDENTITY sequences to `MAX(column)` after inserting rows so later inserts do not collide. PostgreSQL dump test restore still uses `pg_restore` for dump archives.
+ - Encryption key is present on the recovered host.
+ - Off-site copy still lists the archive used for the drill.
+diff --git a/backend/services/backupRecovery.js b/backend/services/backupRecovery.js
+index 48c0d64..bc9fa71 100644
+--- a/backend/services/backupRecovery.js
++++ b/backend/services/backupRecovery.js
+@@ -59,6 +59,31 @@ function quoteIdent(name) {
+   return `"${value.replace(/"/g, '""')}"`;
+ }
+ 
++async function resetOwnedSequences(client, tableNames) {
++  for (const name of tableNames) {
++    const qualified = `public.${name}`;
++    const seqs = await client.query(
++      `SELECT a.attname AS column_name,
++              pg_get_serial_sequence($1, a.attname) AS seq
++       FROM pg_attribute a
++       JOIN pg_class c ON c.oid = a.attrelid
++       JOIN pg_namespace n ON n.oid = c.relnamespace
++       WHERE n.nspname = 'public'
++         AND c.relname = $2
++         AND a.attnum > 0
++         AND NOT a.attisdropped`,
++      [qualified, name]
++    );
++    for (const row of seqs.rows) {
++      if (!row.seq) continue;
++      await client.query(
++        `SELECT setval($1::regclass, COALESCE((SELECT MAX(${quoteIdent(row.column_name)}) FROM ${quoteIdent(name)}), 1), true)`,
++        [row.seq]
++      );
++    }
++  }
++}
++
+ function gzipJson(value) {
+   return zlib.gzipSync(Buffer.from(JSON.stringify(value), "utf8"));
+ }
+@@ -1424,6 +1449,7 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
+         [JSON.stringify(rows)]
+       );
+     }
++    await resetOwnedSequences(client, restoreNames);
+     const verified = {};
+     for (const name of restoreNames) {
+       const count = await client.query(`SELECT COUNT(*)::int AS count FROM ${quoteIdent(name)}`);
+diff --git a/backend/test/backupRecovery.test.js b/backend/test/backupRecovery.test.js
+index 77f1571..e3eb62f 100644
+--- a/backend/test/backupRecovery.test.js
++++ b/backend/test/backupRecovery.test.js
+@@ -313,6 +313,12 @@ function createMemoryDb(options = {}) {
+       tables[name] = JSON.parse(params[0]);
+       return { rows: [] };
+     }
++    if (text.includes("pg_get_serial_sequence")) {
++      return { rows: [] };
++    }
++    if (text.includes("setval(")) {
++      return { rows: [] };
++    }
+     if (text.includes("COUNT(*)::int AS count FROM")) {
+       const match = text.match(/FROM "([a-zA-Z0-9_]+)"/);
+       const name = match?.[1];
