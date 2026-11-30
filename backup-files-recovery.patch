@@ -1,0 +1,1343 @@
+From dc099d815391b11de2b2ab11a30fcd9b9dc84c1d Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Mon, 30 Nov 2026 02:27:01 +0000
+Subject: [PATCH] Include uploaded files in clinic backups and verify restore
+ drills.
+
+.dsb backups pack X-rays and PDFs with the database, fail when referenced files are missing, and no longer drop file bytes while still reporting success. Recovery readiness uses restore-drill evidence, not archive checksums or scheduler flags alone.
+---
+ backend/.env.example                    |   8 +-
+ backend/docs/backup-recovery.md         |  76 ++++++
+ backend/scripts/run-scheduled-backup.js |   2 +-
+ backend/server.js                       |   4 +-
+ backend/services/backupFiles.js         | 335 +++++++++++++++++++++---
+ backend/services/backupRecovery.js      | 262 +++++++++++++++---
+ backend/test/backupFiles.test.js        |  97 +++++++
+ backend/test/backupRecovery.test.js     |  86 +++++-
+ frontend/src/index.css                  |  21 ++
+ frontend/src/pages/AdminBackupPage.jsx  |  34 ++-
+ 10 files changed, 850 insertions(+), 75 deletions(-)
+ create mode 100644 backend/docs/backup-recovery.md
+ create mode 100644 backend/test/backupFiles.test.js
+
+diff --git a/backend/.env.example b/backend/.env.example
+index a355165..5cc17c5 100644
+--- a/backend/.env.example
++++ b/backend/.env.example
+@@ -91,11 +91,13 @@ DB_NAME=postgres
+ # BACKUP_S3_PREFIX=dentasync-backups
+ # BACKUP_ENCRYPTION_KEY=a-long-random-backup-encryption-key
+ # BACKUP_OFFSITE_DIR=C:\DentaSync-git\backend\uploads\backup-offsite
+-# Independent automation (no browser). Render Cron Job:
+-#   POST /api/internal/backups/run  header x-backup-cron-secret
+-# or: npm run backup:scheduled
++# Independent automation (no browser). A flag is not proof that jobs run.
++# Render Cron Job must actually execute:
++#   cd backend && npm run backup:scheduled
++# or POST /api/internal/backups/run  header x-backup-cron-secret
+ # BACKUP_CRON_SECRET=a-long-random-cron-secret
+ # BACKUP_EXTERNAL_SCHEDULER=true
++# BACKUP_STALE_HOURS=36
+ # Local S3-compatible mock for tests: npm run backup:s3-mock
+ # BACKUP_PITR_AVAILABLE=false
+ # BACKUP_ALLOW_PRODUCTION_RESTORE=false
+diff --git a/backend/docs/backup-recovery.md b/backend/docs/backup-recovery.md
+new file mode 100644
+index 0000000..6625668
+--- /dev/null
++++ b/backend/docs/backup-recovery.md
+@@ -0,0 +1,76 @@
++# Backup and recovery procedure
++
++Timezone for schedules and retention display: **Asia/Manila**.
++
++## What a complete backup contains
++
++A **.dsb** clinic backup is fully recoverable only when it includes:
++
++1. Database tables and the relationships needed to reconnect documents to patients.
++2. Original uploaded file bytes (X-rays, PDFs, prescription files, authorizations, Admin Sync scans, signatures).
++3. A file manifest with identifiers, sizes, and SHA-256 checksums.
++4. Schema/format version (`dsb-2` for this release).
++
++A **.dump** PostgreSQL backup is schema and rows only. Keep it for database recovery. It does **not** contain uploaded X-rays or PDFs. The Admin page labels that limited coverage.
++
++Older .dsb archives that stored table JSON without packed file bytes remain restorable as **database-only**. They are not file-complete recovery points.
++
++## Independent storage
++
++Recovery copies must live outside the application database and outside a temporary Render filesystem.
++
++Set:
++
++- `BACKUP_S3_BUCKET`, `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY` (and endpoint/region as required), **or**
++- `BACKUP_OFFSITE_DIR` on a durable disk that is not the Render ephemeral filesystem.
++
++`BACKUP_ENCRYPTION_KEY` wraps archives. Keep it **outside** the archive. Never paste it into logs, backups of `admin_portal_backups`, or the Admin UI.
++
++Until an object is re-read and checksum-matched, the UI reports off-site as not verified.
++
++## Automatic scheduling
++
++Saved `automatic` settings and `BACKUP_EXTERNAL_SCHEDULER=true` are **not** proof that jobs run.
++
++Verified independent execution requires a host Cron Job (Render Cron) that either:
++
++```text
++cd backend
++npm run backup:scheduled
++```
++
++or `POST /api/internal/backups/run` with header `x-backup-cron-secret: $BACKUP_CRON_SECRET`.
++
++The catalog records `lastCronAt`. Recovery readiness treats the scheduler as verified only when that stamp is recent (48 hours). Missed runs, last errors, and duplicate same-day slots are tracked in settings (`lastDailyAt` / `lastWeeklyAt` / `lastMonthlyAt`). Failures notify administrators through the existing admin notification channel.
++
++Default daily time: 02:00 Asia/Manila.
++
++## Restore (disposable drill)
++
++Listing a PostgreSQL archive is **not** a restore.
++
++1. Create a .dsb backup after synthetic X-rays and PDFs exist.
++2. Run **Validate archive** (checksum/format only).
++3. Run **isolated restore test**. That restores tables in a rolled-back transaction and opens packed files in a disposable directory. Success is stored on **that archive id and schema version only**.
++4. A newer untested backup is not restore-verified because an older one passed.
++5. Production restore stays disabled until `BACKUP_ALLOW_PRODUCTION_RESTORE=true` for a supervised window. Type `RESTORE`. A safety backup must succeed first. Then restore the database and unpack uploaded files onto the configured upload directories. Confirm document-to-patient links and that files open.
++
++Corrupt archives, missing packed files, wrong encryption keys, and interrupted jobs must fail. Do not treat them as successful restores.
++
++## Migrations
++
++```text
++cd backend
++npm run migrate:admin-backups
++npm run migrate:admin-backup-offsite
++```
++
++Do not run these against production from an unattended agent.
++
++## Post-restore checks
++
++- Patient portal documents, prescription PDFs, and X-rays open for the same patient ids as the backup.
++- File checksums match the manifest.
++- Sequences and foreign keys load (PostgreSQL dump test restore covers dump archives).
++- Encryption key is present on the recovered host.
++- Off-site copy still lists the archive used for the drill.
+diff --git a/backend/scripts/run-scheduled-backup.js b/backend/scripts/run-scheduled-backup.js
+index f1767f9..add0e77 100644
+--- a/backend/scripts/run-scheduled-backup.js
++++ b/backend/scripts/run-scheduled-backup.js
+@@ -12,7 +12,7 @@ const { createBackupRecoveryService } = require("../services/backupRecovery");
+ async function main() {
+   const now = process.env.BACKUP_SCHEDULE_NOW ? new Date(process.env.BACKUP_SCHEDULE_NOW) : new Date();
+   const service = createBackupRecoveryService({ db, env: process.env });
+-  const result = await service.runDueScheduledBackup(now);
++  const result = await service.runDueScheduledBackup(now, { source: "cron" });
+   const summary = {
+     ran: Boolean(result.ran),
+     slot: result.slot || null,
+diff --git a/backend/server.js b/backend/server.js
+index 200c4b8..63b716c 100644
+--- a/backend/server.js
++++ b/backend/server.js
+@@ -405,9 +405,7 @@ if (require.main === module) {
+     console.log("Appointment reminder SMS job scheduled (24h and 10h before confirmed visits).");
+     console.log("Document sync temporary scans expire after 24 hours (server clock).");
+     console.log(
+-      process.env.BACKUP_EXTERNAL_SCHEDULER === "true"
+-        ? "Backup scheduler: external cron is marked active (BACKUP_EXTERNAL_SCHEDULER=true)."
+-        : "Backup scheduler: in-process timer only. Render Free sleep can skip jobs unless a Cron Job calls /api/internal/backups/run."
++      "Backup scheduler: in-process timer is not independent proof. Configure a Render Cron Job for npm run backup:scheduled or POST /api/internal/backups/run. Recovery readiness uses lastCronAt, not BACKUP_EXTERNAL_SCHEDULER alone."
+     );
+     console.log("Pending and confirmed appointments are cancelled after their scheduled clinic time if the patient has not checked in.");
+     console.log("Queue entries close at 6:00 PM Asia/Manila: Waiting/Called → Cancelled (not no-show), In Treatment → dentist end-of-day review.");
+diff --git a/backend/services/backupFiles.js b/backend/services/backupFiles.js
+index 5345746..02f8de3 100644
+--- a/backend/services/backupFiles.js
++++ b/backend/services/backupFiles.js
+@@ -6,14 +6,72 @@ const crypto = require("crypto");
+ 
+ const DEFAULT_ROOTS = [
+   { name: "prescriptions", relative: path.join("uploads", "prescriptions") },
++  { name: "prescription-signatures", relative: path.join("uploads", "prescription-signatures") },
+   { name: "dental-authorizations", relative: path.join("uploads", "dental-authorizations") },
+   { name: "patient-portal", relative: path.join("uploads", "patient-portal") },
+   { name: "admin-document-sync", relative: path.join("uploads", "admin-document-sync") },
+   { name: "medical-documents", relative: path.join("uploads", "medical-documents") },
+ ];
+ 
+-const MAX_FILE_BYTES = 12 * 1024 * 1024;
+-const MAX_PACK_BYTES = 50 * 1024 * 1024;
++const REFERENCE_QUERIES = [
++  {
++    table: "patient_portal_documents",
++    sql: "SELECT id::text AS id, stored_name, byte_size FROM patient_portal_documents WHERE stored_name IS NOT NULL AND stored_name <> ''",
++    roots: ["patient-portal", "medical-documents"],
++  },
++  {
++    table: "dental_procedure_authorizations",
++    sql: "SELECT id::text AS id, stored_name FROM dental_procedure_authorizations WHERE stored_name IS NOT NULL AND stored_name <> ''",
++    roots: ["dental-authorizations"],
++  },
++  {
++    table: "prescription_pdfs",
++    sql: "SELECT id::text AS id, stored_name, byte_size FROM prescription_pdfs WHERE stored_name IS NOT NULL AND stored_name <> ''",
++    roots: ["prescriptions"],
++  },
++  {
++    table: "prescription_signatures",
++    sql: "SELECT id::text AS id, stored_name FROM prescription_signatures WHERE stored_name IS NOT NULL AND stored_name <> ''",
++    roots: ["prescription-signatures"],
++  },
++  {
++    table: "admin_portal_document_sync_jobs",
++    sql: "SELECT id::text AS id, stored_name, byte_size FROM admin_portal_document_sync_jobs WHERE stored_name IS NOT NULL AND stored_name <> ''",
++    roots: ["admin-document-sync"],
++  },
++];
++
++function posixJoin(...parts) {
++  return parts
++    .filter(Boolean)
++    .join("/")
++    .replace(/\\/g, "/")
++    .replace(/\/+/g, "/");
++}
++
++function hashFile(full) {
++  return new Promise((resolve, reject) => {
++    const hash = crypto.createHash("sha256");
++    const stream = fs.createReadStream(full);
++    stream.on("data", (chunk) => hash.update(chunk));
++    stream.on("error", reject);
++    stream.on("end", () => resolve(hash.digest("hex")));
++  });
++}
++
++function readFileLimited(full) {
++  return new Promise((resolve, reject) => {
++    const chunks = [];
++    let total = 0;
++    const stream = fs.createReadStream(full);
++    stream.on("data", (chunk) => {
++      total += chunk.length;
++      chunks.push(chunk);
++    });
++    stream.on("error", reject);
++    stream.on("end", () => resolve(Buffer.concat(chunks, total)));
++  });
++}
+ 
+ function walkFiles(root) {
+   const files = [];
+@@ -36,52 +94,210 @@ function walkFiles(root) {
+   return files;
+ }
+ 
+-function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS } = {}) {
++function rootByName(name, roots = DEFAULT_ROOTS) {
++  return roots.find((root) => root.name === name) || null;
++}
++
++async function listReferencedUploads(db, { cwd = process.cwd(), roots = DEFAULT_ROOTS } = {}) {
++  const referenced = [];
++  if (!db || typeof db.query !== "function") return referenced;
++  for (const source of REFERENCE_QUERIES) {
++    let rows = [];
++    try {
++      const result = await db.query(source.sql);
++      rows = result.rows || [];
++    } catch (error) {
++      if (error?.code === "42P01" || error?.code === "42703") continue;
++      throw error;
++    }
++    for (const row of rows) {
++      const stored = String(row.stored_name || "").replace(/\\/g, "/").replace(/^\/+/, "");
++      if (!stored || stored.includes("..")) {
++        referenced.push({
++          table: source.table,
++          recordId: row.id,
++          relativePath: stored || null,
++          missing: true,
++          reason: "invalid_stored_name",
++        });
++        continue;
++      }
++      let resolved = null;
++      for (const rootName of source.roots) {
++        const root = rootByName(rootName, roots);
++        if (!root) continue;
++        const candidate = path.isAbsolute(stored)
++          ? stored
++          : path.join(cwd, root.relative, path.basename(stored));
++        if (fs.existsSync(candidate)) {
++          resolved = {
++            root: root.name,
++            full: candidate,
++            relativePath: posixJoin(root.relative, path.basename(stored)),
++          };
++          break;
++        }
++        const nested = path.isAbsolute(stored) ? stored : path.join(cwd, stored);
++        if (fs.existsSync(nested)) {
++          resolved = {
++            root: root.name,
++            full: nested,
++            relativePath: posixJoin(path.relative(cwd, nested)),
++          };
++          break;
++        }
++      }
++      if (!resolved) {
++        referenced.push({
++          table: source.table,
++          recordId: row.id,
++          storedName: stored,
++          relativePath: posixJoin(source.roots[0] ? path.join("uploads", source.roots[0], path.basename(stored)) : stored),
++          missing: true,
++          reason: "missing_referenced_file",
++        });
++        continue;
++      }
++      referenced.push({
++        table: source.table,
++        recordId: row.id,
++        storedName: stored,
++        ...resolved,
++        expectedBytes: row.byte_size == null ? null : Number(row.byte_size),
++        missing: false,
++      });
++    }
++  }
++  return referenced;
++}
++
++function snapshotStat(full) {
++  const stat = fs.statSync(full);
++  return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino };
++}
++
++async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS, db = null, includeBytes = true } = {}) {
+   const included = [];
+-  const omitted = [];
+-  let packBytes = 0;
++  const problems = [];
++  const seen = new Set();
++
++  const referenced = await listReferencedUploads(db, { cwd, roots });
++  for (const ref of referenced) {
++    if (ref.missing) {
++      problems.push(ref);
++      continue;
++    }
++    seen.add(path.resolve(ref.full));
++    const first = snapshotStat(ref.full);
++    let digest;
++    let buffer = null;
++    try {
++      digest = await hashFile(ref.full);
++      if (includeBytes) buffer = await readFileLimited(ref.full);
++    } catch {
++      problems.push({ ...ref, missing: true, reason: "unreadable_referenced_file" });
++      continue;
++    }
++    const second = snapshotStat(ref.full);
++    if (first.size !== second.size || first.mtimeMs !== second.mtimeMs) {
++      problems.push({ ...ref, missing: true, reason: "file_changed_during_backup" });
++      continue;
++    }
++    if (ref.expectedBytes != null && Number.isFinite(ref.expectedBytes) && ref.expectedBytes !== first.size) {
++      problems.push({ ...ref, missing: true, reason: "size_mismatch", diskBytes: first.size });
++      continue;
++    }
++    if (buffer && crypto.createHash("sha256").update(buffer).digest("hex") !== digest) {
++      problems.push({ ...ref, missing: true, reason: "checksum_mismatch" });
++      continue;
++    }
++    const entry = {
++      root: ref.root,
++      relativePath: ref.relativePath.split(path.sep).join("/"),
++      byteSize: first.size,
++      sha256: digest,
++      included: true,
++      table: ref.table,
++      recordId: ref.recordId,
++    };
++    if (includeBytes) entry.contentBase64 = buffer.toString("base64");
++    included.push(entry);
++  }
++
+   for (const root of roots) {
+     const absolute = path.isAbsolute(root.relative) ? root.relative : path.join(cwd, root.relative);
+     for (const full of walkFiles(absolute)) {
+-      let stat;
++      if (seen.has(path.resolve(full))) continue;
++      let first;
+       try {
+-        stat = fs.statSync(full);
++        first = snapshotStat(full);
+       } catch {
++        problems.push({
++          root: root.name,
++          relativePath: path.relative(cwd, full).split(path.sep).join("/"),
++          missing: true,
++          reason: "unreadable_file",
++        });
++        continue;
++      }
++      let digest;
++      let buffer = null;
++      try {
++        digest = await hashFile(full);
++        if (includeBytes) buffer = await readFileLimited(full);
++      } catch {
++        problems.push({
++          root: root.name,
++          relativePath: path.relative(cwd, full).split(path.sep).join("/"),
++          missing: true,
++          reason: "unreadable_file",
++        });
++        continue;
++      }
++      const second = snapshotStat(full);
++      if (first.size !== second.size || first.mtimeMs !== second.mtimeMs) {
++        problems.push({
++          root: root.name,
++          relativePath: path.relative(cwd, full).split(path.sep).join("/"),
++          missing: true,
++          reason: "file_changed_during_backup",
++        });
+         continue;
+       }
+-      const relativePath = path.relative(cwd, full).split(path.sep).join("/");
+       const entry = {
+         root: root.name,
+-        relativePath,
+-        byteSize: stat.size,
+-        sha256: null,
+-        included: false,
++        relativePath: path.relative(cwd, full).split(path.sep).join("/"),
++        byteSize: first.size,
++        sha256: digest,
++        included: true,
+       };
+-      if (stat.size > MAX_FILE_BYTES || packBytes + stat.size > MAX_PACK_BYTES) {
+-        entry.reason = stat.size > MAX_FILE_BYTES ? "file_too_large" : "pack_budget";
+-        omitted.push(entry);
+-        continue;
+-      }
+-      const buffer = fs.readFileSync(full);
+-      entry.sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+-      entry.included = true;
+-      entry.contentBase64 = buffer.toString("base64");
+-      packBytes += stat.size;
++      if (includeBytes) entry.contentBase64 = buffer.toString("base64");
+       included.push(entry);
+     }
+   }
++
++  const complete = problems.length === 0;
+   return {
+     included,
+-    omitted,
+-    fileCount: included.length + omitted.length,
+-    includedBytes: packBytes,
++    omitted: problems,
++    problems,
++    fileCount: included.length + problems.length,
++    includedBytes: included.reduce((sum, file) => sum + Number(file.byteSize || 0), 0),
++    referencedCount: referenced.length,
++    coverage: complete ? "complete" : "incomplete",
++    complete,
+   };
+ }
+ 
+ function restoreUploadFiles(files, { cwd = process.cwd(), dryRun = true } = {}) {
+   const restored = [];
+   for (const file of files || []) {
+-    if (!file?.relativePath || !file.contentBase64) continue;
++    if (!file?.relativePath || !file.contentBase64) {
++      if (file?.included === false || file?.reason) {
++        throw new Error(`Backup is incomplete: ${file.relativePath || "a referenced file"} was not packed (${file.reason || "missing"}).`);
++      }
++      continue;
++    }
+     const target = path.join(cwd, file.relativePath);
+     const buffer = Buffer.from(file.contentBase64, "base64");
+     const digest = crypto.createHash("sha256").update(buffer).digest("hex");
+@@ -90,11 +306,14 @@ function restoreUploadFiles(files, { cwd = process.cwd(), dryRun = true } = {})
+     }
+     if (!dryRun) {
+       fs.mkdirSync(path.dirname(target), { recursive: true });
+-      if (!fs.existsSync(target)) {
+-        fs.writeFileSync(target, buffer);
+-      }
++      fs.writeFileSync(target, buffer);
+     }
+-    restored.push({ relativePath: file.relativePath, byteSize: buffer.length, sha256: digest });
++    restored.push({
++      relativePath: file.relativePath,
++      byteSize: buffer.length,
++      sha256: digest,
++      opened: !dryRun && fs.existsSync(target) && fs.statSync(target).size === buffer.length,
++    });
+   }
+   return restored;
+ }
+@@ -107,12 +326,68 @@ function stripFileBytes(files) {
+     sha256: file.sha256,
+     included: Boolean(file.included),
+     reason: file.reason || null,
++    table: file.table || null,
++    recordId: file.recordId || null,
+   }));
+ }
+ 
++function describeFileCoverage(files = {}) {
++  const rawIncluded = files.included || [];
++  const marker = rawIncluded.find((file) => file?.kind === "coverage");
++  const included = rawIncluded.filter((file) => file?.kind !== "coverage");
++  const omitted = files.omitted || files.problems || [];
++  if (marker?.status) {
++    return {
++      status: marker.status,
++      label:
++        marker.status === "complete"
++          ? "Database and uploaded files"
++          : marker.status === "bytes_offsite_only"
++            ? "File bytes verified in independent storage; catalog copy is metadata"
++            : marker.status === "database_only"
++              ? "Database records only — uploaded file bytes were not stored in this archive"
++              : "Incomplete — missing or unreadable files",
++      embeddedFilesPresent: Boolean(marker.embeddedFilesPresent),
++      packedCount: marker.packedCount ?? included.length,
++      omittedCount: omitted.length,
++    };
++  }
++  const packed = included.filter((file) => file.included !== false && (file.contentBase64 || file.sha256));
++  const blobsPresent = packed.some((file) => Boolean(file.contentBase64));
++  if (omitted.length) {
++    return {
++      status: "incomplete",
++      label: "Incomplete — missing or unreadable files",
++      embeddedFilesPresent: blobsPresent,
++      packedCount: packed.length,
++      omittedCount: omitted.length,
++    };
++  }
++  if (packed.length && !blobsPresent) {
++    return {
++      status: "database_only",
++      label: "Database records only — uploaded file bytes were not stored in this archive",
++      embeddedFilesPresent: false,
++      packedCount: packed.length,
++      omittedCount: 0,
++    };
++  }
++  return {
++    status: packed.length ? "complete" : "no_files",
++    label: packed.length ? "Database and uploaded files" : "No uploaded files were present",
++    embeddedFilesPresent: blobsPresent,
++    packedCount: packed.length,
++    omittedCount: 0,
++  };
++}
++
+ module.exports = {
+   DEFAULT_ROOTS,
++  REFERENCE_QUERIES,
+   collectUploadFiles,
++  listReferencedUploads,
+   restoreUploadFiles,
+   stripFileBytes,
++  describeFileCoverage,
++  hashFile,
+ };
+diff --git a/backend/services/backupRecovery.js b/backend/services/backupRecovery.js
+index 302cd56..48c0d64 100644
+--- a/backend/services/backupRecovery.js
++++ b/backend/services/backupRecovery.js
+@@ -1,9 +1,12 @@
+ "use strict";
+ 
+ const crypto = require("crypto");
++const fs = require("fs");
++const os = require("os");
++const path = require("path");
+ const zlib = require("zlib");
+ const { notifyActiveAdmins } = require("./adminNotifications");
+-const { collectUploadFiles, restoreUploadFiles, stripFileBytes } = require("./backupFiles");
++const { collectUploadFiles, restoreUploadFiles, stripFileBytes, describeFileCoverage } = require("./backupFiles");
+ const { createOffsiteStore, objectPrefix } = require("./backupOffsite");
+ const { tryPgDump } = require("./backupPgDump");
+ const {
+@@ -121,9 +124,9 @@ function normalizeSettings(value, env = process.env) {
+   const caps = schedulerCapabilities(env);
+   const schedulerNote = !automatic
+     ? "Manual backups only. Automatic runs are not enabled."
+-    : caps.reliableAutomation
+-      ? "External scheduler is configured (Render Cron or BACKUP_EXTERNAL_SCHEDULER=true). Daily default is 2:00 AM Asia/Manila."
+-      : "Automatic times are stored, but this host only runs them while the API process is awake. Render Free sleep skips jobs. Add a Render Cron Job to POST /api/internal/backups/run with BACKUP_CRON_SECRET to make automation independent of the web server.";
++    : caps.cronEndpointConfigured || caps.externalScheduler
++      ? "A Cron secret or BACKUP_EXTERNAL_SCHEDULER flag is present. That is not proof that jobs run. Recovery readiness uses last Cron execution evidence, not this flag."
++      : "Automatic times are stored, but this host only runs them while the API process is awake. Render Free sleep skips jobs. Add a Render Cron Job that runs `npm run backup:scheduled` or POSTs /api/internal/backups/run with BACKUP_CRON_SECRET.";
+   return {
+     schedule,
+     automatic,
+@@ -145,7 +148,7 @@ function normalizeSettings(value, env = process.env) {
+     lastMonthlyAt: source.lastMonthlyAt || null,
+     lastCronAt: source.lastCronAt || null,
+     scheduler: schedulerNote,
+-    schedulerActive: automatic && caps.reliableAutomation,
++    schedulerActive: false,
+     schedulerCapabilities: caps,
+   };
+ }
+@@ -197,7 +200,19 @@ function publicBackup(row) {
+     offsiteProtected: offsiteVerified && storageClass !== "legacy_database",
+     verifiedAt: row.verified_at || null,
+     verificationDetail: row.verification_detail || null,
+-    verificationStatus: row.verified_at ? "verified" : row.status === "success" ? "checksum_only" : "unverified",
++    verificationStatus:
++      row.recovery_stage === STAGE_RESTORED
++        ? "restore_verified"
++        : row.verified_at
++          ? "archive_checksum"
++          : row.status === "success"
++            ? "checksum_only"
++            : "unverified",
++    restoreVerified: row.recovery_stage === STAGE_RESTORED,
++    fileCoverage: describeFileCoverage({
++      included: Array.isArray(row.file_manifest) ? row.file_manifest : [],
++      omitted: Array.isArray(row.file_manifest) ? row.file_manifest.filter((file) => file?.reason) : [],
++    }),
+     excludedFields: row.excluded_fields || [],
+     fileManifest: row.file_manifest || [],
+     pgDumpStatus: row.pg_dump_status || null,
+@@ -206,6 +221,8 @@ function publicBackup(row) {
+     archiveFormat: row.archive_format || (String(row.file_name || "").toLowerCase().endsWith(".dump") ? ARCHIVE_FORMAT : "dsb"),
+     recoveryStage: row.recovery_stage || null,
+     formatLabel: row.archive_format === ARCHIVE_FORMAT || String(row.file_name || "").toLowerCase().endsWith(".dump") ? ".dump" : ".dsb",
++    limitedFileCoverage:
++      row.archive_format === ARCHIVE_FORMAT || String(row.file_name || "").toLowerCase().endsWith(".dump"),
+     legacyDatabaseStored: Boolean(row.payload) || storageClass === "legacy_database" || storageClass === "both",
+     downloadable: row.status === "success" && Number(row.byte_size || 0) > 0,
+     restorable: row.status === "success" && Number(row.byte_size || 0) > 0 && Boolean(row.checksum_sha256),
+@@ -712,26 +729,42 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
+       try {
+         const dump = await dumpTables();
+         const policy = applySecretPolicy(dump.tables, env);
+-        const files = collectUploadFiles({ cwd: process.cwd() });
++        const files = await collectUploadFiles({ cwd: process.cwd(), db });
++        if (!files.complete) {
++          const detail = files.problems
++            .slice(0, 8)
++            .map((item) => `${item.relativePath || item.storedName || "file"} (${item.reason})`)
++            .join("; ");
++          throw new Error(
++            `Backup is incomplete and not fully recoverable. Referenced X-rays or PDFs could not be packed: ${detail}`
++          );
++        }
+         let pgDump = { status: "skipped", reason: "not attempted" };
+         try {
+           pgDump = await tryPgDump(env);
+         } catch (error) {
+           pgDump = { status: "failed", reason: error.message };
+         }
++        const fileCoverage = describeFileCoverage(files);
+         const payloadObject = {
+           magic: BACKUP_MAGIC,
+           formatVersion: FORMAT_VERSION,
+           createdAt: new Date().toISOString(),
+           backupType: type,
+-          app: { name: "DentaSync" },
++          app: {
++            name: "DentaSync",
++            schemaVersion: `dsb-${FORMAT_VERSION}`,
++            packageVersion: require("../package.json").version,
++          },
+           tableOrder: dump.names,
+           rowCounts: dump.rowCounts,
+           tables: policy.tables,
+           excludedFields: policy.excludedFields,
+           files: {
+             included: files.included,
+-            omitted: files.omitted,
++            omitted: [],
++            coverage: fileCoverage.status,
++            embeddedFilesPresent: fileCoverage.embeddedFilesPresent,
+           },
+           pgDump: {
+             status: pgDump.status,
+@@ -747,15 +780,27 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
+         }
+         let packedInner = gzipJson(payloadObject);
+         let postgresInner = packedInner;
++        let catalogHasFileBytes = true;
+         if (packedInner.length > MAX_BACKUP_BYTES) {
++          if (!offsite.store) {
++            throw new Error(
++              "Backup with uploaded files exceeds the 80 MB catalog limit and independent storage is not configured. Refusing to save a database-only copy as a fully recoverable backup."
++            );
++          }
+           const slimmer = {
+             ...payloadObject,
+-            files: { included: stripFileBytes(files.included), omitted: files.omitted },
++            files: {
++              included: stripFileBytes(files.included),
++              omitted: [],
++              coverage: "bytes_offsite_only",
++              embeddedFilesPresent: false,
++            },
+             pgDump: { ...payloadObject.pgDump, sqlGzipBase64: null },
+           };
+           postgresInner = gzipJson(slimmer);
++          catalogHasFileBytes = false;
+           if (postgresInner.length > MAX_BACKUP_BYTES) {
+-            throw new Error("Backup exceeds the 80 MB storage limit.");
++            throw new Error("Backup metadata exceeds the 80 MB storage limit.");
+           }
+         }
+         const wrappedOffsite = wrapArchive(packedInner, env);
+@@ -784,6 +829,11 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
+             throw error;
+           }
+         }
++        if (!catalogHasFileBytes && !offsiteResult.offsiteVerified && !offsiteResult.independentVerified) {
++          throw new Error(
++            "Uploaded files did not fit in the database catalog and independent storage did not verify the full archive. This is not a fully recoverable backup."
++          );
++        }
+         await setPipeline(record.id, "verifying");
+         const storageClass = offsiteResult.key
+           ? offsite.configured
+@@ -803,14 +853,27 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
+           offsiteResult.key ? "both" : "legacy_database",
+           offsiteResult.key,
+           offsiteResult.offsiteVerified === true,
+-          offsiteResult.offsiteVerified
+-            ? "Off-site object re-read matched checksum."
+-            : offsiteResult.independentVerified
+-              ? "Independent disk copy verified. Cloud off-site is not configured."
+-              : "Logical archive checksum stored in PostgreSQL only.",
++          [
++            offsiteResult.offsiteVerified
++              ? "Archive checksum: off-site object re-read matched."
++              : offsiteResult.independentVerified
++                ? "Archive checksum: independent disk copy verified. Cloud off-site is not configured."
++                : "Archive checksum stored. This is not a restore test.",
++            catalogHasFileBytes
++              ? `File coverage complete: ${files.included.length} uploaded files packed with database rows.`
++              : "File bytes live in the verified independent copy; the PostgreSQL catalog copy is metadata only.",
++          ].join(" "),
+           Date.now() - started,
+           JSON.stringify(policy.excludedFields),
+-          JSON.stringify(stripFileBytes([...files.included, ...files.omitted])),
++          JSON.stringify([
++            {
++              kind: "coverage",
++              status: catalogHasFileBytes ? "complete" : "bytes_offsite_only",
++              embeddedFilesPresent: catalogHasFileBytes,
++              packedCount: files.included.length,
++            },
++            ...stripFileBytes(files.included),
++          ]),
+           pgDump.status,
+           wrappedPostgres.encryption,
+           scheduleSlot,
+@@ -841,7 +904,8 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
+                  file_manifest = $16::jsonb,
+                  pg_dump_status = $17,
+                  encryption = $18,
+-                 schedule_slot = $19
++                 schedule_slot = $19,
++                 recovery_stage = 'backup_created'
+              WHERE id = $1
+              RETURNING *`,
+             successParams
+@@ -873,7 +937,7 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
+           operation: "create",
+           status: "success",
+           actor,
+-          detail: `Stored ${dump.names.length} tables, ${dump.totalRows} rows, ${files.fileCount} files. Excluded secret fields: ${policy.excludedFields.length}.`,
++          detail: `Stored ${dump.names.length} tables, ${dump.totalRows} rows, ${files.included.length} uploaded files (coverage ${fileCoverage.status}). Excluded secret fields: ${policy.excludedFields.length}. Archive checksum is not a restore test.`,
+         });
+         return publicBackup(saved.rows[0]);
+       } catch (error) {
+@@ -979,11 +1043,7 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
+     const latestAttempted = backups[0] || null;
+     const latestCompleted = successful[0] || null;
+     const latestFailed = backups.find((item) => item.status === "failed") || null;
+-    const latestVerified = backups.find((item) => (
+-      item.archiveFormat === ARCHIVE_FORMAT
+-        ? item.recoveryStage === STAGE_RESTORED
+-        : Boolean(item.verifiedAt)
+-    )) || successful.find((item) => item.archiveFormat !== ARCHIVE_FORMAT) || null;
++    const latestVerified = backups.find((item) => item.recoveryStage === STAGE_RESTORED) || null;
+     const activeJob = await jobIsRunning();
+     for (const item of backups) {
+       const running = item.status === "in_progress" || ["queued", "running", "uploading", "verifying"].includes(item.pipelineStatus);
+@@ -1037,6 +1097,92 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
+     }));
+ 
+     const storageBytes = successful.reduce((sum, item) => sum + Number(item.byteSize || 0), 0);
++    const cronAt = settings.lastCronAt ? new Date(settings.lastCronAt) : null;
++    const cronFresh =
++      cronAt && !Number.isNaN(cronAt.getTime()) && Date.now() - cronAt.getTime() < 48 * 60 * 60 * 1000;
++    settings.schedulerActive = Boolean(settings.automatic && cronFresh);
++    const latestCompleteFiles = latestCompleted && !latestCompleted.limitedFileCoverage
++      ? latestCompleted.fileCoverage
++      : null;
++    const staleHours = Number(env.BACKUP_STALE_HOURS || 36);
++    const latestAgeHours = latestCompleted?.createdAt
++      ? (Date.now() - new Date(latestCompleted.createdAt).getTime()) / 3600000
++      : null;
++    const blockingIssues = [];
++    if (!latestCompleted) blockingIssues.push("No successful backup exists.");
++    if (latestCompleted?.limitedFileCoverage) {
++      blockingIssues.push("Latest completed archive is PostgreSQL-only; uploaded X-rays and PDFs are not in that file.");
++    }
++    if (latestCompleted && latestCompleteFiles?.status === "incomplete") {
++      blockingIssues.push("Latest completed archive is incomplete: referenced files were not packed.");
++    }
++    if (!verifiedOffsite) {
++      blockingIssues.push("Independent durable storage is not verified. Render disks and the application database are not a complete recovery copy.");
++    }
++    if (settings.automatic && !cronFresh) {
++      blockingIssues.push("Automatic schedule is saved, but no recent Cron execution evidence exists (NOT VERIFIED).");
++    }
++    if (!latestVerified) {
++      blockingIssues.push("No restore drill is tied to a current archive. Archive checksums are not restore verification.");
++    } else if (latestCompleted && latestVerified.id !== latestCompleted.id) {
++      blockingIssues.push(
++        `Restore verification applies only to archive ${latestVerified.id}. Newer backup ${latestCompleted.id} is not restore-verified.`
++      );
++    }
++    if (latestAgeHours != null && latestAgeHours > staleHours) {
++      blockingIssues.push(`Latest successful backup is ${Math.floor(latestAgeHours)} hours old (stale after ${staleHours} hours).`);
++    }
++
++    const recoveryReadiness = {
++      latestSuccessfulBackup: latestCompleted
++        ? {
++            id: latestCompleted.id,
++            createdAt: latestCompleted.createdAt,
++            format: latestCompleted.formatLabel,
++            schemaVersion: `dsb-${latestCompleted.formatVersion || FORMAT_VERSION}`,
++          }
++        : null,
++      fileCoverage: latestCompleted?.limitedFileCoverage
++        ? {
++            status: "database_only",
++            label: "PostgreSQL .dump — uploaded files are not included",
++            embeddedFilesPresent: false,
++          }
++        : latestCompleteFiles,
++      durableStorage: {
++        status: verifiedOffsite ? "verified" : offsite.configured ? "configured_unverified" : "not_configured",
++        independentOfDatabase: Boolean(verifiedOffsite),
++      },
++      latestRestoreDrill: latestVerified
++        ? {
++            backupId: latestVerified.id,
++            at: latestVerified.verifiedAt || lastIsolated?.created_at || null,
++            schemaVersion: `dsb-${latestVerified.formatVersion || FORMAT_VERSION}`,
++            status: latestVerified.recoveryStage,
++          }
++        : lastIsolated
++          ? {
++              backupId: lastIsolated.backup_id,
++              at: lastIsolated.created_at,
++              status: lastIsolated.status,
++              schemaVersion: null,
++            }
++          : null,
++      scheduler: {
++        timezone: "Asia/Manila",
++        automatic: settings.automatic,
++        lastCronAt: settings.lastCronAt,
++        lastScheduledAt: settings.lastScheduledAt,
++        lastScheduledError: settings.lastScheduledError,
++        next: nextScheduledDescription(settings),
++        independentRunVerified: Boolean(cronFresh),
++        evidence: cronFresh
++          ? "Cron or backup:scheduled process recorded lastCronAt within 48 hours."
++          : "NOT VERIFIED: no recent independent scheduler execution log.",
++      },
++      blockingIssues,
++      restoreVerified: Boolean(latestVerified) && latestCompleted && latestVerified.id === latestCompleted.id,
++    };
+ 
+     return {
+       status,
+@@ -1073,6 +1219,7 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
+             finishedAt: lastIsolated.finished_at,
+           }
+         : null,
++      recoveryReadiness,
+       backups,
+       settings,
+       productionRestoreEnabled: productionRestoreAllowed(env),
+@@ -1167,6 +1314,15 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
+       error.status = 400;
+       throw error;
+     }
++    const omittedFiles = parsed.files?.omitted || [];
++    if (omittedFiles.length || parsed.files?.coverage === "incomplete") {
++      const error = new Error(
++        "This archive is incomplete: referenced uploaded files were not packed. Restore is blocked so it cannot be reported as successful."
++      );
++      error.status = 400;
++      error.incomplete = true;
++      throw error;
++    }
+     if (payloadContainsSecrets({ tables: parsed.tables, excludedFields: parsed.excludedFields }, options.env || env)) {
+       const error = new Error("Backup archive still contains environment secret values and cannot be restored.");
+       error.status = 400;
+@@ -1533,22 +1689,51 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
+           patient_portal_appointments: applied.verified.patient_portal_appointments ?? null,
+         };
+         const files = restoreUploadFiles(parsed.files?.included || [], { cwd: process.cwd(), dryRun: true });
++        const coverage = describeFileCoverage(parsed.files || {});
++        if (coverage.status === "database_only" && (parsed.files?.included || []).length) {
++          throw new Error(
++            "Isolated restore cannot verify uploaded files because this archive has no packed file bytes (database-only / older limited coverage)."
++          );
++        }
++        const drillDir = fs.mkdtempSync(path.join(os.tmpdir(), "dentasync-restore-drill-"));
++        const written = restoreUploadFiles(parsed.files?.included || [], { cwd: drillDir, dryRun: false });
++        const unopened = written.filter((file) => !file.opened);
++        if (unopened.length) {
++          throw new Error(`Restored files could not be opened: ${unopened.map((file) => file.relativePath).join(", ")}`);
++        }
++        fs.rmSync(drillDir, { recursive: true, force: true });
+         await client.query("ROLLBACK");
++        await db.query(
++          `UPDATE admin_portal_backups
++           SET recovery_stage = $2,
++               verification_detail = $3
++           WHERE id = $1`,
++          [
++            row.id,
++            STAGE_RESTORED,
++            `Restore drill passed for archive ${row.id} (schema ${parsed.app?.schemaVersion || `dsb-${parsed.formatVersion}`}). ${written.length} files opened. This result applies only to this archive.`,
++          ]
++        ).catch((error) => {
++          if (error?.code !== "42703") throw error;
++        });
+         await recordOperation({
+           backupId: row.id,
+           operation: "isolated_restore",
+           status: "success",
+           actor,
+-          detail: `Isolated restore rolled back after verifying ${applied.restoreNames.length} tables and ${files.length} files.`,
++          detail: `Isolated restore rolled back after verifying ${applied.restoreNames.length} tables and opening ${written.length} files for archive ${row.id} / ${parsed.app?.schemaVersion || `dsb-${parsed.formatVersion}`}.`,
+         });
+         return {
+           isolated: true,
+           productionTouched: false,
+-          backup: publicBackup(row),
++          backup: publicBackup({ ...row, recovery_stage: STAGE_RESTORED }),
+           restoredTables: applied.restoreNames,
+           verifiedRowCounts: applied.verified,
+           sampleCounts: sample,
+           filesChecked: files.length,
++          filesOpened: written.length,
++          archiveId: row.id,
++          schemaVersion: parsed.app?.schemaVersion || `dsb-${parsed.formatVersion}`,
+         };
+       } catch (error) {
+         await client.query("ROLLBACK").catch(() => {});
+@@ -1843,11 +2028,16 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
+     return dueSlots(settings, now).length > 0;
+   }
+ 
+-  async function runDueScheduledBackup(now = new Date()) {
++  async function runDueScheduledBackup(now = new Date(), options = {}) {
+     const settings = await loadSettings();
++    const source = options.source || "process";
++    const stamp = new Date(now).toISOString();
++    if (source === "cron") {
++      await saveSettings({ ...settings, lastCronAt: stamp });
++    }
+     const due = dueSlots(settings, now);
+     if (!due.length) {
+-      return { ran: false, settings, due };
++      return { ran: false, settings, due, source };
+     }
+     const slot = due[0];
+     try {
+@@ -1857,23 +2047,29 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
+         notes: `Scheduled ${slot} backup`,
+         scheduleSlot: slot,
+       });
+-      const stamp = new Date().toISOString();
+       await saveSettings({
+         ...settings,
++        lastCronAt: source === "cron" ? stamp : settings.lastCronAt,
+         lastScheduledAt: stamp,
+         lastScheduledError: null,
+         lastDailyAt: slot === "daily" ? stamp : settings.lastDailyAt,
+         lastWeeklyAt: slot === "weekly" ? stamp : settings.lastWeeklyAt,
+         lastMonthlyAt: slot === "monthly" ? stamp : settings.lastMonthlyAt,
+       });
+-      return { ran: true, backup, slot };
++      return { ran: true, backup, slot, source };
+     } catch (error) {
+       await saveSettings({
+         ...settings,
+-        lastScheduledAt: new Date().toISOString(),
++        lastCronAt: source === "cron" ? stamp : settings.lastCronAt,
++        lastScheduledAt: stamp,
+         lastScheduledError: error.message,
+       });
+-      return { ran: false, error: error.message, slot };
++      await alertAdmins(
++        "Scheduled backup failed",
++        `The ${slot} Asia/Manila backup did not complete. This is not a successful recovery point.`,
++        null
++      );
++      return { ran: false, error: error.message, slot, source };
+     }
+   }
+ 
+@@ -1913,7 +2109,7 @@ function createInternalBackupCronHandler({ runOnce, env = process.env }) {
+       return res.status(401).json({ message: "Unauthorized backup scheduler." });
+     }
+     try {
+-      const result = await runOnce();
++      const result = await runOnce({ source: "cron" });
+       return res.json({
+         message: result.ran ? "Scheduled backup ran." : "No backup was due.",
+         ran: result.ran,
+diff --git a/backend/test/backupFiles.test.js b/backend/test/backupFiles.test.js
+new file mode 100644
+index 0000000..1b83eeb
+--- /dev/null
++++ b/backend/test/backupFiles.test.js
+@@ -0,0 +1,97 @@
++"use strict";
++
++const assert = require("node:assert/strict");
++const fs = require("node:fs");
++const os = require("node:os");
++const path = require("node:path");
++const test = require("node:test");
++const crypto = require("node:crypto");
++const { collectUploadFiles, restoreUploadFiles, describeFileCoverage } = require("../services/backupFiles");
++
++function writeDoc(root, name, body) {
++  fs.mkdirSync(root, { recursive: true });
++  const full = path.join(root, name);
++  fs.writeFileSync(full, body);
++  return full;
++}
++
++test("collectUploadFiles packs X-rays and PDFs with checksums and fails when a referenced file is missing", async () => {
++  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-files-"));
++  const xray = Buffer.from([0xff, 0xd8, 0xff, 0xd9, 0x01, 0x02, 0x03]);
++  const pdf = Buffer.from("%PDF-1.4 synthetic\n%%EOF\n");
++  writeDoc(path.join(cwd, "uploads", "patient-portal"), "xray.jpg", xray);
++  writeDoc(path.join(cwd, "uploads", "prescriptions"), "rx.pdf", pdf);
++  const db = {
++    async query(sql) {
++      if (sql.includes("patient_portal_documents")) {
++        return { rows: [{ id: "doc-1", stored_name: "xray.jpg", byte_size: xray.length }] };
++      }
++      if (sql.includes("prescription_pdfs")) {
++        return { rows: [{ id: "pdf-1", stored_name: "rx.pdf", byte_size: pdf.length }] };
++      }
++      return { rows: [] };
++    },
++  };
++  const packed = await collectUploadFiles({ cwd, db });
++  assert.equal(packed.complete, true);
++  assert.equal(packed.coverage, "complete");
++  assert.ok(packed.included.some((file) => file.relativePath.endsWith("xray.jpg") && file.contentBase64));
++  assert.ok(packed.included.some((file) => file.relativePath.endsWith("rx.pdf")));
++
++  const missingDb = {
++    async query(sql) {
++      if (sql.includes("patient_portal_documents")) {
++        return { rows: [{ id: "doc-missing", stored_name: "gone.png", byte_size: 12 }] };
++      }
++      return { rows: [] };
++    },
++  };
++  const incomplete = await collectUploadFiles({ cwd, db: missingDb });
++  assert.equal(incomplete.complete, false);
++  assert.equal(incomplete.coverage, "incomplete");
++  assert.ok(incomplete.problems.some((item) => item.reason === "missing_referenced_file"));
++});
++
++test("restoreUploadFiles writes bytes that still open and rejects checksum mismatch", () => {
++  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-restore-"));
++  const body = Buffer.from("%PDF-1.4 drill\n%%EOF\n");
++  const digest = crypto.createHash("sha256").update(body).digest("hex");
++  const restored = restoreUploadFiles(
++    [
++      {
++        relativePath: "uploads/prescriptions/rx.pdf",
++        contentBase64: body.toString("base64"),
++        sha256: digest,
++        included: true,
++      },
++    ],
++    { cwd, dryRun: false }
++  );
++  assert.equal(restored[0].opened, true);
++  const written = fs.readFileSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf"));
++  assert.equal(written.equals(body), true);
++  assert.throws(
++    () =>
++      restoreUploadFiles(
++        [
++          {
++            relativePath: "uploads/prescriptions/bad.pdf",
++            contentBase64: body.toString("base64"),
++            sha256: "0".repeat(64),
++            included: true,
++          },
++        ],
++        { cwd, dryRun: true }
++      ),
++    /checksum mismatch/i
++  );
++});
++
++test("describeFileCoverage never treats omitted files as complete", () => {
++  const coverage = describeFileCoverage({
++    included: [{ relativePath: "a.jpg", sha256: "abc", included: true, contentBase64: "YQ==" }],
++    omitted: [{ relativePath: "b.pdf", reason: "missing_referenced_file" }],
++  });
++  assert.equal(coverage.status, "incomplete");
++  assert.equal(coverage.embeddedFilesPresent, true);
++});
+diff --git a/backend/test/backupRecovery.test.js b/backend/test/backupRecovery.test.js
+index 7e9f7b6..77f1571 100644
+--- a/backend/test/backupRecovery.test.js
++++ b/backend/test/backupRecovery.test.js
+@@ -71,6 +71,7 @@ function createMemoryDb(options = {}) {
+       pg_dump_status: row.pg_dump_status || null,
+       encryption: row.encryption || "none",
+       schedule_slot: row.schedule_slot || null,
++      recovery_stage: row.recovery_stage || null,
+     };
+   }
+ 
+@@ -214,6 +215,7 @@ function createMemoryDb(options = {}) {
+         encryption: params[17] || "none",
+         schedule_slot: params[18] || row.schedule_slot,
+         verified_at: new Date().toISOString(),
++        recovery_stage: "backup_created",
+       });
+       return { rows: [clone(row)] };
+     }
+@@ -228,6 +230,14 @@ function createMemoryDb(options = {}) {
+       });
+       return { rows: [clone(row)] };
+     }
++    if (text.includes("UPDATE admin_portal_backups") && text.includes("recovery_stage = $2")) {
++      const row = backups.find((item) => item.id === params[0]);
++      if (row) {
++        row.recovery_stage = params[1];
++        row.verification_detail = params[2] || row.verification_detail;
++      }
++      return { rows: row ? [clone(row)] : [] };
++    }
+     if (text.includes("UPDATE admin_portal_backups") && text.includes("status = 'failed'")) {
+       const row = backups.find((item) => item.id === params[0]);
+       if (row) {
+@@ -308,6 +318,13 @@ function createMemoryDb(options = {}) {
+       const name = match?.[1];
+       return { rows: [{ count: (tables[name] || []).length }] };
+     }
++    if (text.includes("FROM patient_portal_documents") ||
++        text.includes("FROM dental_procedure_authorizations") ||
++        text.includes("FROM prescription_pdfs") ||
++        text.includes("FROM prescription_signatures") ||
++        text.includes("FROM admin_portal_document_sync_jobs")) {
++      return { rows: [] };
++    }
+ 
+     throw new Error(`Unexpected test query: ${text}`);
+   }
+@@ -736,7 +753,7 @@ test("scheduled backup worker runs without a browser session", async () => {
+     "/api/internal/backups/run",
+     createInternalBackupCronHandler({
+       env,
+-      runOnce: () => service.runDueScheduledBackup(new Date("2026-11-06T18:30:00.000Z")),
++      runOnce: (options) => service.runDueScheduledBackup(new Date("2026-11-06T18:30:00.000Z"), options),
+     })
+   );
+   const server = await new Promise((resolve) => {
+@@ -758,6 +775,73 @@ test("scheduled backup worker runs without a browser session", async () => {
+   }
+ });
+ 
++test("create backup packs synthetic uploads and restore drill opens them without keeping live writes", async () => {
++  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-drill-"));
++  const previous = process.cwd();
++  process.chdir(cwd);
++  try {
++    const xray = Buffer.from([0xff, 0xd8, 0xff, 0xee, 0x11]);
++    fs.mkdirSync(path.join(cwd, "uploads", "patient-portal"), { recursive: true });
++    fs.writeFileSync(path.join(cwd, "uploads", "patient-portal", "bitewing.jpg"), xray);
++    const db = createMemoryDb();
++    db.query = ((original) =>
++      async function patched(sql, params) {
++        if (String(sql).includes("FROM patient_portal_documents")) {
++          return { rows: [{ id: "x1", stored_name: "bitewing.jpg", byte_size: xray.length }] };
++        }
++        return original(sql, params);
++      })(db.query.bind(db));
++    const service = createBackupRecoveryService({ db, env: { BACKUP_SKIP_PG_DUMP: "true" }, notifyAdmin: async () => 0 });
++    const backup = await service.createBackup({ type: "manual", actor: { id: "admin-1" } });
++    assert.equal(backup.status, "success");
++    const parsed = gunzipJson(db.backups[0].payload);
++    assert.equal(parsed.files.embeddedFilesPresent, true);
++    assert.ok(parsed.files.included.some((file) => file.relativePath.includes("bitewing.jpg") && file.contentBase64));
++    fs.unlinkSync(path.join(cwd, "uploads", "patient-portal", "bitewing.jpg"));
++    const tested = await service.isolatedRestore({ backupId: backup.id, actor: { id: "admin-1" } });
++    assert.equal(tested.isolated, true);
++    assert.equal(tested.filesOpened, 1);
++    assert.equal(tested.schemaVersion, `dsb-${FORMAT_VERSION}`);
++    assert.equal(tested.backup.restoreVerified, true);
++    assert.equal(fs.existsSync(path.join(cwd, "uploads", "patient-portal", "bitewing.jpg")), false);
++  } finally {
++    process.chdir(previous);
++  }
++});
++
++test("missing referenced upload fails the backup instead of labeling it recoverable", async () => {
++  const db = createMemoryDb();
++  db.query = ((original) =>
++    async function patched(sql, params) {
++      if (String(sql).includes("FROM patient_portal_documents")) {
++        return { rows: [{ id: "missing", stored_name: "no-such.png", byte_size: 20 }] };
++      }
++      return original(sql, params);
++    })(db.query.bind(db));
++  const service = createBackupRecoveryService({ db, env: { BACKUP_SKIP_PG_DUMP: "true" }, notifyAdmin: async () => 0 });
++  await assert.rejects(() => service.createBackup({ type: "manual", actor: { id: "admin-1" } }), /incomplete and not fully recoverable/);
++  assert.equal(db.backups[0].status, "failed");
++});
++
++test("wrong encryption key fails clearly and is not a successful restore", async () => {
++  const db = createMemoryDb();
++  const service = createBackupRecoveryService({
++    db,
++    env: { BACKUP_SKIP_PG_DUMP: "true", BACKUP_ENCRYPTION_KEY: "correct-backup-encryption-key-12" },
++    notifyAdmin: async () => 0,
++  });
++  const backup = await service.createBackup({ type: "manual", actor: { id: "admin-1" } });
++  const other = createBackupRecoveryService({
++    db,
++    env: { BACKUP_SKIP_PG_DUMP: "true", BACKUP_ENCRYPTION_KEY: "incorrect-backup-encryption-key" },
++    notifyAdmin: async () => 0,
++  });
++  await assert.rejects(
++    () => other.isolatedRestore({ backupId: backup.id, actor: { id: "admin-1" } }),
++    /encrypted|valid DentaSync archive|auth/i
++  );
++});
++
+ test("upload of a v1 .dsb works when pipeline_status is missing and does not restore", async () => {
+   const db = createMemoryDb({ rejectPipelineStatus: true });
+   db.tables.users = [{ id: "live", email: "unchanged@example.test" }];
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 1fb5d15..d513834 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -7292,7 +7292,28 @@ body.is-queue-display .staff-mobile-nav {
+ .admin-status--verifying,
+ .admin-status--checksum_only { color: #3974ad; background: #eaf3ff; }
+ .admin-status--verified,
++.admin-status--restore_verified,
+ .admin-status--completed { color: var(--emerald); background: var(--emerald-wash); }
++.admin-status--archive_checksum { color: #3974ad; background: #eaf3ff; }
++.admin-backup-blockers {
++  list-style: none;
++  margin: 0.9rem 0 0;
++  padding: 0;
++  display: grid;
++  gap: 0.45rem;
++}
++.admin-backup-blockers li {
++  display: flex;
++  gap: 0.45rem;
++  align-items: flex-start;
++  margin: 0;
++  padding: 0.65rem 0.75rem;
++  border-radius: 12px;
++  background: var(--amber-wash);
++  color: var(--text-strong);
++  font-size: 0.82rem;
++  line-height: 1.45;
++}
+ .admin-backup-settings label,
+ .admin-backup-details div {
+   display: grid;
+diff --git a/frontend/src/pages/AdminBackupPage.jsx b/frontend/src/pages/AdminBackupPage.jsx
+index 48faa08..350c11d 100644
+--- a/frontend/src/pages/AdminBackupPage.jsx
++++ b/frontend/src/pages/AdminBackupPage.jsx
+@@ -128,9 +128,14 @@ export function AdminBackupPage() {
+         tone: "purple",
+       },
+       {
+-        label: "Latest verified recovery point",
+-        value: data?.latestVerifiedBackup ? formatAdminDateTime(data.latestVerifiedBackup.verifiedAt || data.latestVerifiedBackup.createdAt) : "None",
+-        tone: "violet",
++        label: "Latest restore drill",
++        value: data?.recoveryReadiness?.latestRestoreDrill
++          ? formatAdminDateTime(data.recoveryReadiness.latestRestoreDrill.at)
++          : "None",
++        detail: data?.recoveryReadiness?.latestRestoreDrill
++          ? `${data.recoveryReadiness.latestRestoreDrill.backupId?.slice?.(0, 8) || data.recoveryReadiness.latestRestoreDrill.backupId} · ${data.recoveryReadiness.latestRestoreDrill.schemaVersion || "schema unknown"}`
++          : "Archive checksums are not a restore",
++        tone: data?.recoveryReadiness?.restoreVerified ? "emerald" : "amber",
+       },
+       {
+         label: "Off-site protection",
+@@ -432,7 +437,26 @@ export function AdminBackupPage() {
+             <dt>Point-in-time recovery</dt>
+             <dd>{data.pitr?.available ? data.pitr.window : "Unavailable on this plan"}</dd>
+           </div>
++          <div>
++            <dt>File coverage</dt>
++            <dd>{data.recoveryReadiness?.fileCoverage?.label || "Unknown"}</dd>
++          </div>
++          <div>
++            <dt>Independent scheduler</dt>
++            <dd>{data.recoveryReadiness?.scheduler?.evidence || data.settings?.scheduler}</dd>
++          </div>
+         </dl>
++        {data.recoveryReadiness?.blockingIssues?.length ? (
++          <ul className="admin-backup-blockers">
++            {data.recoveryReadiness.blockingIssues.map((issue) => (
++              <li key={issue}>
++                <AlertTriangle size={16} /> {issue}
++              </li>
++            ))}
++          </ul>
++        ) : (
++          <p className="muted">No blocking recovery-readiness issues are listed for the current catalog.</p>
++        )}
+         {data.historicalFailure ? (
+           <p className="inline-alert inline-alert--warning">
+             <AlertTriangle size={16} /> Older failed backup from {formatAdminDateTime(data.historicalFailure.createdAt)}: {data.historicalFailure.errorDetail} {data.historicalFailure.message}
+@@ -641,7 +665,9 @@ export function AdminBackupPage() {
+             <div><dt>Encryption</dt><dd>{details.encryption || "none"}</dd></div>
+             <div><dt>pg_dump</dt><dd>{details.pgDumpStatus || "—"}</dd></div>
+             <div><dt>Tables</dt><dd>{details.tableCount} · {details.rowCount} rows</dd></div>
+-            <div><dt>Files in manifest</dt><dd>{Array.isArray(details.fileManifest) ? details.fileManifest.length : 0}</dd></div>
++            <div><dt>Files in manifest</dt><dd>{Array.isArray(details.fileManifest) ? details.fileManifest.filter((item) => item?.kind !== "coverage").length : 0}</dd></div>
++            <div><dt>File coverage</dt><dd>{details.limitedFileCoverage ? "PostgreSQL data only — X-rays/PDFs not in this .dump" : details.fileCoverage?.label || "—"}</dd></div>
++            <div><dt>Restore drill</dt><dd>{details.restoreVerified ? "Passed for this archive" : "Not restore-verified"}</dd></div>
+             <div><dt>Secret fields excluded</dt><dd>{Array.isArray(details.excludedFields) ? details.excludedFields.length : 0}</dd></div>
+             <div><dt>Legacy vs independent</dt><dd>{details.offsiteProtected ? "Independently protected" : "Legacy database-stored (not off-site protected)"}</dd></div>
+             <div><dt>Error</dt><dd>{details.errorDetail || "None"}</dd></div>
+-- 
+2.43.0
+
