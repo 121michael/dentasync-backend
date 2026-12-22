@@ -1,0 +1,499 @@
+From 35908a5526e2c6abbd8247c86deadb2e686b7a98 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Tue, 22 Dec 2026 07:52:41 -0800
+Subject: [PATCH 17/17] Restyle Amethyst portals with a shared presentation
+ overlay.
+
+Load Inter and a clinic-wide theme after existing CSS so routes, forms, and APIs stay unchanged. Tighten 390px queue-ticket padding and align the HMO booking test with the current coverage copy.
+---
+ frontend/index.html                       |   4 +-
+ frontend/src/components/PortalLayout.jsx  |   1 +
+ frontend/src/index.css                    |   2 +-
+ frontend/src/main.jsx                     |   1 +
+ frontend/src/pages/staffHmoLayout.test.js |   4 +-
+ frontend/src/theme.css                    | 361 ++++++++++++++++++++++
+ frontend/src/themeOverlay.test.js         |  29 ++
+ 7 files changed, 397 insertions(+), 5 deletions(-)
+ create mode 100644 frontend/src/theme.css
+ create mode 100644 frontend/src/themeOverlay.test.js
+
+diff --git a/frontend/index.html b/frontend/index.html
+index 7927e4e..9fde904 100644
+--- a/frontend/index.html
++++ b/frontend/index.html
+@@ -6,7 +6,7 @@
+     <link rel="preconnect" href="https://fonts.googleapis.com" />
+     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+     <link
+-      href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap"
++      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Great+Vibes&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap"
+       rel="stylesheet"
+     />
+     <link rel="apple-touch-icon" href="/logo.png" />
+@@ -25,7 +25,7 @@
+       } catch (e) {}
+     </script>
+     <style>
+-      html, body { margin: 0; background: #f7f4fa; }
++      html, body { margin: 0; background: #f3eef8; }
+       html[data-theme="dark"], html[data-theme="dark"] body { background: #150f1d; }
+     </style>
+   </head>
+diff --git a/frontend/src/components/PortalLayout.jsx b/frontend/src/components/PortalLayout.jsx
+index bb1865a..dffe778 100644
+--- a/frontend/src/components/PortalLayout.jsx
++++ b/frontend/src/components/PortalLayout.jsx
+@@ -26,6 +26,7 @@ import { useAuth } from "../useAuth";
+ import { api } from "../api";
+ import { onNotificationsChanged } from "../notificationEvents";
+ import "../patientPortalPremium.css";
++import "../theme.css";
+ 
+ const navigation = [
+   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 42607d0..9cfa2a4 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -2038,7 +2038,7 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+ 
+ @media (max-width: 390px) {
+   .patient-queue-ticket {
+-    padding: 16px;
++    padding: 1rem 0.95rem;
+   }
+   .patient-queue-board__header {
+     flex-direction: column;
+diff --git a/frontend/src/main.jsx b/frontend/src/main.jsx
+index 73fc17b..b847a7f 100644
+--- a/frontend/src/main.jsx
++++ b/frontend/src/main.jsx
+@@ -1,6 +1,7 @@
+ import { StrictMode } from "react";
+ import { createRoot } from "react-dom/client";
+ import "./index.css";
++import "./theme.css";
+ import App from "./App.jsx";
+ 
+ createRoot(document.getElementById("root")).render(
+diff --git a/frontend/src/pages/staffHmoLayout.test.js b/frontend/src/pages/staffHmoLayout.test.js
+index 610505d..7a8143d 100644
+--- a/frontend/src/pages/staffHmoLayout.test.js
++++ b/frontend/src/pages/staffHmoLayout.test.js
+@@ -25,9 +25,9 @@ test("HMO Verification is removed from Staff sidebar and mobile Menu", () => {
+ });
+ 
+ test("Patient Book Appointment still offers HMO coverage", () => {
+-  assert.match(patientBooking, /Will you be using an HMO\?/);
++  assert.match(patientBooking, /With HMO/);
+   assert.match(patientBooking, /value="hmo"/);
+-  assert.match(patientBooking, /Yes, I have HMO coverage/);
++  assert.match(patientBooking, /Without HMO \/ Self-paying/);
+   assert.match(patientBooking, /coverageType === "hmo"/);
+ });
+ 
+diff --git a/frontend/src/theme.css b/frontend/src/theme.css
+new file mode 100644
+index 0000000..697ea77
+--- /dev/null
++++ b/frontend/src/theme.css
+@@ -0,0 +1,361 @@
++/* DentaSync presentation layer — Amethyst clinic UI across all portals.
++   Class names and layout structure stay the same; this file only restyles. */
++
++:root {
++  --amethyst-950: #1a0b2b;
++  --amethyst-900: #2a1244;
++  --amethyst-800: #3d1863;
++  --amethyst-700: #54267a;
++  --amethyst-600: #6d3a99;
++  --amethyst-500: #8b5fbf;
++  --amethyst-300: #d4bcec;
++  --amethyst-100: #f3ecf9;
++  --violet-wash: #f6f1fa;
++  --canvas: #f3eef8;
++  --surface: #fffcfe;
++  --surface-solid: #ffffff;
++  --surface-muted: #f7f2fb;
++  --text: #2c2438;
++  --text-strong: #1a1324;
++  --text-muted: #6f657c;
++  --border: rgba(84, 38, 122, 0.12);
++  --border-strong: rgba(84, 38, 122, 0.22);
++  --shadow-sm: 0 6px 18px rgba(42, 18, 68, 0.06);
++  --shadow-md: 0 18px 40px rgba(42, 18, 68, 0.1);
++  --radius-card: 16px;
++  --radius-control: 12px;
++  --focus-ring: 0 0 0 3px rgba(139, 95, 191, 0.28);
++}
++
++html[data-theme="dark"],
++.portal-shell[data-theme="dark"] {
++  --canvas: #120b18;
++  --surface: #23182e;
++  --surface-solid: #2a1e36;
++  --surface-muted: #1b1324;
++  --violet-wash: #1a1222;
++  --text: #e8e0f0;
++  --text-strong: #fbf8ff;
++  --text-muted: #b3a8c0;
++  --amethyst-100: #2d213c;
++}
++
++html {
++  min-width: 320px;
++}
++
++body {
++  font-family: Inter, "Segoe UI", Arial, sans-serif;
++  background:
++    radial-gradient(circle at 86% -8%, rgba(180, 140, 220, 0.18), transparent 28rem),
++    radial-gradient(circle at 8% 40%, rgba(243, 236, 249, 0.9), transparent 32rem),
++    var(--canvas);
++}
++
++.button {
++  border-radius: var(--radius-control);
++  min-height: 44px;
++  letter-spacing: 0.01em;
++  transition: background 160ms ease, box-shadow 160ms ease, border-color 160ms ease, color 160ms ease;
++}
++
++.button:hover:not(:disabled) {
++  transform: none;
++}
++
++.button--primary {
++  background: linear-gradient(180deg, #6a3594 0%, var(--amethyst-700) 100%);
++  box-shadow: 0 8px 18px rgba(84, 38, 122, 0.22);
++}
++
++.button--primary:hover:not(:disabled) {
++  background: linear-gradient(180deg, #75409f 0%, #4b216e 100%);
++  box-shadow: 0 10px 22px rgba(84, 38, 122, 0.28);
++}
++
++.button--secondary {
++  background: var(--surface-solid);
++  border-color: var(--border-strong);
++}
++
++.button--secondary:hover:not(:disabled) {
++  background: var(--amethyst-100);
++}
++
++.button:disabled,
++.button[aria-disabled="true"] {
++  opacity: 0.55;
++  cursor: not-allowed;
++  box-shadow: none;
++}
++
++.button:focus-visible,
++.icon-button:focus-visible,
++.avatar-button:focus-visible,
++.portal-nav__link:focus-visible,
++.staff-nav__link:focus-visible,
++.admin-nav__link:focus-visible,
++.dentist-nav__link:focus-visible,
++.field input:focus-visible,
++.field select:focus-visible,
++.field textarea:focus-visible,
++input:focus-visible,
++select:focus-visible,
++textarea:focus-visible {
++  outline: none;
++  box-shadow: var(--focus-ring);
++}
++
++.icon-button:hover,
++.avatar-button:hover {
++  transform: none;
++}
++
++.glass-card,
++.staff-panel,
++.admin-panel,
++.dentist-panel,
++.staff-welcome-card,
++.admin-welcome-card,
++.dashboard-welcome,
++.next-visit-card,
++.dentist-next-card,
++.auth-card {
++  border-radius: var(--radius-card);
++  background: var(--surface-solid);
++  box-shadow: var(--shadow-sm);
++  backdrop-filter: none;
++}
++
++.staff-welcome-card,
++.admin-welcome-card,
++.dentist-next-card,
++.next-visit-card {
++  background: linear-gradient(135deg, #4a1d73 0%, #6d3a99 52%, #8b5fbf 100%);
++  color: #fff;
++  box-shadow: 0 18px 36px rgba(42, 18, 68, 0.22);
++}
++
++.staff-welcome-card .eyebrow,
++.admin-welcome-card .eyebrow,
++.dentist-next-card .eyebrow,
++.next-visit-card .eyebrow {
++  color: #f3e8ff;
++}
++
++.auth-card {
++  border: 1px solid var(--border);
++}
++
++.quick-action:hover,
++.staff-summary-card:hover,
++.admin-metric-card:hover,
++.metric-card:hover {
++  transform: none;
++  box-shadow: var(--shadow-md);
++}
++
++.eyebrow {
++  color: var(--amethyst-600);
++  letter-spacing: 0.1em;
++}
++
++.section-heading h1,
++.staff-header__title-block h1,
++.admin-header h1,
++.dentist-header h1 {
++  letter-spacing: -0.04em;
++  font-weight: 750;
++}
++
++.field input,
++.field select,
++.field textarea,
++.staff-table,
++.data-table {
++  border-radius: var(--radius-control);
++}
++
++.field input,
++.field select,
++.field textarea {
++  min-height: 44px;
++  border: 1px solid var(--border);
++  background: var(--surface-solid);
++}
++
++.inline-alert {
++  border-radius: 12px;
++}
++
++.empty-state {
++  border-radius: var(--radius-card);
++}
++
++/* Unified clinic sidebars */
++.portal-sidebar,
++.staff-sidebar,
++.admin-sidebar,
++.dentist-sidebar {
++  color: rgba(255, 248, 255, 0.86);
++  background: linear-gradient(180deg, #241033 0%, #3a175c 58%, #1d0d2e 100%);
++  box-shadow: 12px 0 32px rgba(26, 11, 43, 0.18);
++}
++
++.portal-nav__link,
++.staff-nav__link,
++.admin-nav__link,
++.dentist-nav__link {
++  border-radius: 12px;
++  min-height: 44px;
++  transform: none;
++  transition: background 160ms ease, color 160ms ease, box-shadow 160ms ease;
++}
++
++.portal-nav__link:hover,
++.staff-nav__link:hover,
++.admin-nav__link:hover,
++.dentist-nav__link:hover {
++  transform: none;
++  color: #fff;
++  background: rgba(255, 255, 255, 0.1);
++}
++
++.portal-nav__link.is-active,
++.staff-nav__link.is-active,
++.admin-nav__link.is-active,
++.dentist-nav__link.is-active {
++  color: var(--amethyst-800);
++  background: #fff;
++  border-color: transparent;
++  box-shadow: 0 8px 20px rgba(20, 8, 40, 0.16);
++}
++
++.portal-header,
++.staff-header,
++.admin-header,
++.dentist-header {
++  background: color-mix(in srgb, var(--surface-solid) 92%, transparent);
++  border-bottom: 1px solid var(--border);
++  backdrop-filter: blur(14px);
++}
++
++.staff-shell,
++.admin-shell,
++.dentist-shell,
++.portal-shell {
++  background:
++    radial-gradient(circle at 92% -12%, rgba(168, 124, 214, 0.16), transparent 26rem),
++    var(--canvas);
++}
++
++.staff-content,
++.admin-content,
++.dentist-content,
++.portal-content {
++  max-width: 100%;
++}
++
++.metric-card,
++.staff-summary-card,
++.admin-metric-card,
++.ops-metric-card {
++  border-radius: var(--radius-card);
++  background: var(--surface-solid);
++  box-shadow: var(--shadow-sm);
++}
++
++.table-wrap,
++.staff-table-wrap {
++  max-width: 100%;
++  overflow-x: auto;
++}
++
++.data-table,
++.staff-table {
++  width: 100%;
++}
++
++.data-table th,
++.staff-table th {
++  color: var(--text-muted);
++  font-size: 0.68rem;
++  font-weight: 800;
++  letter-spacing: 0.06em;
++  text-transform: uppercase;
++}
++
++.profile-menu__item {
++  border-radius: 14px;
++  background: var(--surface-solid);
++  box-shadow: var(--shadow-sm);
++}
++
++.landing {
++  --lp-ivory: #f7f3ee;
++  --lp-ink: #241433;
++  --lp-plum-900: #1c0e2e;
++}
++
++.landing-button {
++  min-height: 44px;
++}
++
++.landing-button:focus-visible {
++  outline: none;
++  box-shadow: var(--focus-ring);
++}
++
++@media (max-width: 390px) {
++  html,
++  body,
++  #root {
++    overflow-x: clip;
++  }
++
++  .portal-content,
++  .staff-content,
++  .admin-content,
++  .dentist-content {
++    padding-inline: max(0.75rem, env(safe-area-inset-left, 0px)) max(0.75rem, env(safe-area-inset-right, 0px));
++  }
++
++  .glass-card,
++  .profile-section,
++  .staff-panel,
++  .admin-panel {
++    border-radius: 14px;
++  }
++
++  .button,
++  .field input,
++  .field select,
++  .field textarea {
++    min-height: 44px;
++    max-width: 100%;
++  }
++}
++
++@media (prefers-reduced-motion: reduce) {
++  html:focus-within {
++    scroll-behavior: auto;
++  }
++
++  *,
++  *::before,
++  *::after {
++    animation-duration: 0.01ms !important;
++    animation-iteration-count: 1 !important;
++    transition-duration: 0.01ms !important;
++  }
++
++  .button:hover:not(:disabled),
++  .icon-button:hover,
++  .avatar-button:hover,
++  .portal-nav__link:hover,
++  .staff-nav__link:hover,
++  .admin-nav__link:hover,
++  .dentist-nav__link:hover {
++    transform: none;
++  }
++}
+diff --git a/frontend/src/themeOverlay.test.js b/frontend/src/themeOverlay.test.js
+new file mode 100644
+index 0000000..362dcb9
+--- /dev/null
++++ b/frontend/src/themeOverlay.test.js
+@@ -0,0 +1,29 @@
++import assert from "node:assert/strict";
++import fs from "node:fs";
++import path from "path";
++import test from "node:test";
++import { fileURLToPath } from "url";
++
++const src = path.dirname(fileURLToPath(import.meta.url));
++const theme = fs.readFileSync(path.join(src, "theme.css"), "utf8");
++const main = fs.readFileSync(path.join(src, "main.jsx"), "utf8");
++const portal = fs.readFileSync(path.join(src, "components", "PortalLayout.jsx"), "utf8");
++const html = fs.readFileSync(path.join(src, "..", "index.html"), "utf8");
++
++test("presentation overlay is loaded after the base stylesheet", () => {
++  assert.match(main, /import "\.\/index\.css"/);
++  assert.match(main, /import "\.\/theme\.css"/);
++  assert.ok(main.indexOf('import "./index.css"') < main.indexOf('import "./theme.css"'));
++  assert.match(portal, /import "\.\.\/patientPortalPremium\.css"/);
++  assert.match(portal, /import "\.\.\/theme\.css"/);
++  assert.ok(portal.indexOf("patientPortalPremium.css") < portal.indexOf('import "../theme.css"'));
++});
++
++test("Amethyst overlay keeps Inter, focus rings, 44px controls, and reduced motion", () => {
++  assert.match(html, /fonts\.googleapis\.com\/css2\?family=Inter/);
++  assert.match(theme, /prefers-reduced-motion:\s*reduce/);
++  assert.match(theme, /min-height:\s*44px/);
++  assert.match(theme, /--focus-ring/);
++  assert.match(theme, /\.portal-nav__link\.is-active/);
++  assert.match(theme, /@media \(max-width: 390px\)/);
++});
+-- 
+2.56.1.windows.1
+
