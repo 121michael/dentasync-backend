@@ -1,0 +1,82 @@
+From 8a72570eb421878e6a32686d280beac82e558bdc Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Tue, 22 Dec 2026 08:07:50 -0800
+Subject: [PATCH] Remove decorative emoji from frontend clinic UI copy.
+
+Strip smileys from catalog assistant advice and add a source scan so Patient, Staff, Dentist, and Admin chrome stays text-or-Lucide only.
+---
+ .../src/clinic/clinicServicesCatalog.json     |  4 +-
+ frontend/src/uiNoEmoji.test.js                | 46 +++++++++++++++++++
+ 2 files changed, 48 insertions(+), 2 deletions(-)
+ create mode 100644 frontend/src/uiNoEmoji.test.js
+
+diff --git a/frontend/src/clinic/clinicServicesCatalog.json b/frontend/src/clinic/clinicServicesCatalog.json
+index d760e01..bb316ae 100644
+--- a/frontend/src/clinic/clinicServicesCatalog.json
++++ b/frontend/src/clinic/clinicServicesCatalog.json
+@@ -576,8 +576,8 @@
+       "terms": ["denture", "dentures", "pustiso"],
+       "chatbotEn": "Our dentures range from ₱7,500 to ₱30,000, depending on the type and materials. We do not list additional denture types, material options, or exact prices beyond this approved knowledge. Book a FREE consultation so our dentist can explain the available options. Mag-book sa Appointments.",
+       "chatbotTl": "Ang dentures namin ay ₱7,500 hanggang ₱30,000, depending on the type and materials. Wala kaming karagdagang denture types, material options, o exact prices na wala sa approved knowledge. Mag-book ng FREE consultation para maipaliwanag ng dentista ang options. Mag-book sa Appointments.",
+-      "chatbotAdviceEn": "Our dentures range from ₱7,500 to ₱30,000, depending on the type and materials. 😊 The best option depends on your dental needs, so we recommend booking a consultation with our dentist. Good news—our consultation is free! Our dentist can explain the available options and help you choose what suits you best.",
+-      "chatbotAdviceTl": "Ang dentures namin ay ₱7,500 hanggang ₱30,000, depending on the type and materials. 😊 Depende sa dental needs ninyo ang pinakabagay na option, kaya inirerekomenda namin ang consultation sa dentista. Maganda ang balita—libre ang consultation! Maipapaliwanag ng dentista ang available options at matutulungan kayong pumili.",
++      "chatbotAdviceEn": "Our dentures range from ₱7,500 to ₱30,000, depending on the type and materials. The best option depends on your dental needs, so we recommend booking a consultation with our dentist. Good news—our consultation is free! Our dentist can explain the available options and help you choose what suits you best.",
++      "chatbotAdviceTl": "Ang dentures namin ay ₱7,500 hanggang ₱30,000, depending on the type and materials. Depende sa dental needs ninyo ang pinakabagay na option, kaya inirerekomenda namin ang consultation sa dentista. Maganda ang balita—libre ang consultation! Maipapaliwanag ng dentista ang available options at matutulungan kayong pumili.",
+       "factLineEn": "Dentures: ₱7,500–₱30,000, depending on type and materials. Do not invent additional denture types or material prices.",
+       "factLineTl": "Dentures: ₱7,500–₱30,000, depending on type and materials."
+     },
+diff --git a/frontend/src/uiNoEmoji.test.js b/frontend/src/uiNoEmoji.test.js
+new file mode 100644
+index 0000000..bd4b4ed
+--- /dev/null
++++ b/frontend/src/uiNoEmoji.test.js
+@@ -0,0 +1,46 @@
++import assert from "node:assert/strict";
++import fs from "node:fs";
++import path from "path";
++import test from "node:test";
++import { fileURLToPath } from "url";
++
++const src = path.dirname(fileURLToPath(import.meta.url));
++
++function isEmojiCp(cp) {
++  return (
++    (cp >= 0x1f000 && cp <= 0x1faff) ||
++    (cp >= 0x2600 && cp <= 0x27bf) ||
++    (cp >= 0x2300 && cp <= 0x23ff) ||
++    (cp >= 0x2b00 && cp <= 0x2bff) ||
++    (cp >= 0x1f1e6 && cp <= 0x1f1ff) ||
++    cp === 0xfe0f ||
++    cp === 0x200d
++  );
++}
++
++function walk(dir, out = []) {
++  for (const name of fs.readdirSync(dir)) {
++    const full = path.join(dir, name);
++    const st = fs.statSync(full);
++    if (st.isDirectory()) walk(full, out);
++    else if (/\.(js|jsx|css|html|json)$/i.test(name) && !name.endsWith(".test.js")) out.push(full);
++  }
++  return out;
++}
++
++test("frontend UI source does not use decorative emoji characters", () => {
++  const hits = [];
++  for (const file of walk(src)) {
++    const lines = fs.readFileSync(file, "utf8").split(/\n/);
++    lines.forEach((line, index) => {
++      for (const ch of line) {
++        const cp = ch.codePointAt(0);
++        if (isEmojiCp(cp)) {
++          hits.push(`${path.relative(src, file)}:${index + 1} U+${cp.toString(16).toUpperCase()}`);
++          break;
++        }
++      }
++    });
++  }
++  assert.deepEqual(hits, []);
++});
+-- 
+2.56.1.windows.1
+
