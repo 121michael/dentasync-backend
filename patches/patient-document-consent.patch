@@ -1,0 +1,1208 @@
+From e96f99081c7e7630f389869a21a13e4ae1867490 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Fri, 25 Dec 2026 07:01:37 -0800
+Subject: [PATCH] Require patient consent before optional appointment document
+ uploads.
+
+---
+ .../068_patient_document_upload_consent.sql   |  49 ++++++
+ backend/package.json                          |   5 +-
+ backend/routes/patientPortal.js               |  66 ++++++++
+ .../migrate-document-upload-consent.js        |  20 +++
+ backend/server.js                             |   6 +
+ backend/services/documentUploadConsent.js     | 144 ++++++++++++++++
+ backend/test/documentUploadConsent.test.js    |  42 +++++
+ backend/test/medicalDocumentUpload.test.js    | 154 +++++++++++++++++-
+ frontend/src/api.js                           |   9 +-
+ .../PatientDocumentConsentModal.jsx           |  77 +++++++++
+ frontend/src/index.css                        |  91 +++++++++++
+ frontend/src/pages/AppointmentsPage.jsx       |  95 ++++++++++-
+ .../pages/appointmentDocumentConsent.test.js  |  44 +++++
+ 13 files changed, 790 insertions(+), 12 deletions(-)
+ create mode 100644 backend/migrations/068_patient_document_upload_consent.sql
+ create mode 100644 backend/scripts/migrate-document-upload-consent.js
+ create mode 100644 backend/services/documentUploadConsent.js
+ create mode 100644 backend/test/documentUploadConsent.test.js
+ create mode 100644 frontend/src/components/PatientDocumentConsentModal.jsx
+ create mode 100644 frontend/src/pages/appointmentDocumentConsent.test.js
+
+diff --git a/backend/migrations/068_patient_document_upload_consent.sql b/backend/migrations/068_patient_document_upload_consent.sql
+new file mode 100644
+index 0000000..1e8c22f
+--- /dev/null
++++ b/backend/migrations/068_patient_document_upload_consent.sql
+@@ -0,0 +1,49 @@
++-- Idempotent consent records for optional appointment supporting-document uploads.
++-- Safe to run on every boot. Does not grant consent for dental procedures or treatment.
++
++CREATE TABLE IF NOT EXISTS patient_document_upload_consents (
++  id TEXT PRIMARY KEY,
++  patient_id TEXT NOT NULL,
++  appointment_id BIGINT,
++  document_id TEXT,
++  consent_status TEXT NOT NULL,
++  consented_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
++  consent_version TEXT NOT NULL,
++  purpose TEXT NOT NULL,
++  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
++);
++
++DO $$
++BEGIN
++  IF NOT EXISTS (
++    SELECT 1
++    FROM pg_constraint
++    WHERE conname = 'patient_document_upload_consents_status_check'
++  ) THEN
++    ALTER TABLE patient_document_upload_consents
++      ADD CONSTRAINT patient_document_upload_consents_status_check
++      CHECK (consent_status = 'accepted');
++  END IF;
++END $$;
++
++CREATE INDEX IF NOT EXISTS patient_document_upload_consents_patient_idx
++  ON patient_document_upload_consents (patient_id, purpose, consented_at DESC);
++
++CREATE INDEX IF NOT EXISTS patient_document_upload_consents_appointment_idx
++  ON patient_document_upload_consents (appointment_id)
++  WHERE appointment_id IS NOT NULL;
++
++DO $$
++BEGIN
++  IF NOT EXISTS (
++    SELECT 1
++    FROM pg_constraint
++    WHERE conname = 'patient_document_upload_consents_appointment_fk'
++  ) THEN
++    ALTER TABLE patient_document_upload_consents
++      ADD CONSTRAINT patient_document_upload_consents_appointment_fk
++      FOREIGN KEY (appointment_id)
++      REFERENCES patient_portal_appointments (id)
++      ON DELETE SET NULL;
++  END IF;
++END $$;
+diff --git a/backend/package.json b/backend/package.json
+index cac183c..5797865 100644
+--- a/backend/package.json
++++ b/backend/package.json
+@@ -6,7 +6,7 @@
+   "scripts": {
+     "start": "node scripts/run-start.js",
+     "start:backend": "node scripts/run-start.js",
+-    "start:prod": "node scripts/migrate-queue-day-closure.js && node server.js",
++    "start:prod": "node scripts/migrate-queue-day-closure.js && node scripts/migrate-document-upload-consent.js && node server.js",
+     "test": "node --test",
+     "migrate:users": "node scripts/migrate-users.js",
+     "migrate:otp": "node scripts/migrate-otp.js",
+@@ -74,7 +74,8 @@
+     "migrate:queue-sms-called-approaching:rollback": "node scripts/migrate-queue-sms-called-approaching.js --rollback",
+     "migrate:appointment-visit-origin": "node scripts/migrate-appointment-visit-origin.js",
+     "migrate:appointment-visit-origin:rollback": "node scripts/migrate-appointment-visit-origin.js --rollback",
+-    "migrate": "npm run migrate:users && npm run migrate:otp && npm run migrate:portal && npm run migrate:password-reset && npm run migrate:staff-portal && npm run migrate:admin-portal && npm run migrate:dentist-portal && npm run migrate:document-sync && npm run migrate:admin-command-center && npm run migrate:clinical-records && npm run migrate:staff-operations && npm run migrate:patient-sms && npm run migrate:paper-gaps && npm run migrate:dental-chart && npm run migrate:dependent-eligibility && npm run migrate:admin-dashboard-updates && npm run migrate:walkin-qr && npm run migrate:queue-check-in-method && npm run migrate:appointment-services && npm run migrate:expand-clinic-services && npm run migrate:clinical-next-appointment && npm run migrate:patient-clinic-ids && npm run migrate:patient-id-year-month && npm run migrate:patient-data-sync && npm run migrate:dentist-notifications && npm run migrate:patient-notification-entities && npm run migrate:queue-wait-estimates && npm run migrate:visit-multiple-procedures && npm run migrate:clinic-schedule && npm run migrate:account-dependents && npm run migrate:patient-ai-conversations && npm run migrate:daily-queue-numbers && npm run migrate:dental-wellness && npm run migrate:ai-usage && npm run migrate:admin-backups && npm run migrate:admin-backup-offsite && npm run migrate:dental-authorizations && npm run migrate:patient-medical-documents && npm run migrate:appointment-lifecycle && npm run migrate:medical-document-types && npm run migrate:appointment-sms-reminders && npm run migrate:prescriptions && npm run migrate:clinic-branches && npm run migrate:branch-operations && npm run migrate:patient-branch-booking && npm run migrate:branch-check-in && npm run migrate:record-access && npm run migrate:prescription-branches && npm run migrate:hmo-verification && npm run migrate:queue-day-closure && npm run migrate:appointment-booking-services && npm run migrate:queue-sms-called-approaching && npm run migrate:appointment-visit-origin",
++    "migrate:document-upload-consent": "node scripts/migrate-document-upload-consent.js",
++    "migrate": "npm run migrate:users && npm run migrate:otp && npm run migrate:portal && npm run migrate:password-reset && npm run migrate:staff-portal && npm run migrate:admin-portal && npm run migrate:dentist-portal && npm run migrate:document-sync && npm run migrate:admin-command-center && npm run migrate:clinical-records && npm run migrate:staff-operations && npm run migrate:patient-sms && npm run migrate:paper-gaps && npm run migrate:dental-chart && npm run migrate:dependent-eligibility && npm run migrate:admin-dashboard-updates && npm run migrate:walkin-qr && npm run migrate:queue-check-in-method && npm run migrate:appointment-services && npm run migrate:expand-clinic-services && npm run migrate:clinical-next-appointment && npm run migrate:patient-clinic-ids && npm run migrate:patient-id-year-month && npm run migrate:patient-data-sync && npm run migrate:dentist-notifications && npm run migrate:patient-notification-entities && npm run migrate:queue-wait-estimates && npm run migrate:visit-multiple-procedures && npm run migrate:clinic-schedule && npm run migrate:account-dependents && npm run migrate:patient-ai-conversations && npm run migrate:daily-queue-numbers && npm run migrate:dental-wellness && npm run migrate:ai-usage && npm run migrate:admin-backups && npm run migrate:admin-backup-offsite && npm run migrate:dental-authorizations && npm run migrate:patient-medical-documents && npm run migrate:appointment-lifecycle && npm run migrate:medical-document-types && npm run migrate:appointment-sms-reminders && npm run migrate:prescriptions && npm run migrate:clinic-branches && npm run migrate:branch-operations && npm run migrate:patient-branch-booking && npm run migrate:branch-check-in && npm run migrate:record-access && npm run migrate:prescription-branches && npm run migrate:hmo-verification && npm run migrate:queue-day-closure && npm run migrate:appointment-booking-services && npm run migrate:queue-sms-called-approaching && npm run migrate:appointment-visit-origin && npm run migrate:document-upload-consent",
+     "backup:scheduled": "node scripts/run-scheduled-backup.js",
+     "backup:s3-mock": "node scripts/s3-compat-mock.js",
+     "seed:staff": "node scripts/seed-staff.js",
+diff --git a/backend/routes/patientPortal.js b/backend/routes/patientPortal.js
+index be2c69a..dc572ab 100644
+--- a/backend/routes/patientPortal.js
++++ b/backend/routes/patientPortal.js
+@@ -53,6 +53,7 @@ const { attachDentalAuthorizationRoutes } = require("./dentalAuthorization");
+ const prescriptions = require("../services/prescriptions");
+ const { loadApprovedClinicCatalog, resolveCatalog } = require("../services/approvedClinicCatalog");
+ const medicalDocuments = require("../services/medicalDocuments");
++const documentUploadConsent = require("../services/documentUploadConsent");
+ const appointmentLifecycle = require("../services/appointmentLifecycle");
+ const { writeAdminAudit } = require("../services/adminAudit");
+ const { recordQueueStatusEvent } = require("../services/queueStatusHistory");
+@@ -1359,6 +1360,19 @@ function createPatientPortalRouter({
+         }
+       }
+ 
++      try {
++        await documentUploadConsent.linkConsentToAppointment(db, {
++          patientId: userId,
++          appointmentId: savedAppointment.id,
++          consentId: req.body?.consentId || req.body?.documentUploadConsentId || null,
++          documentId: medicalDocumentId || null,
++        });
++      } catch (consentLinkError) {
++        if (consentLinkError?.code !== "42P01" && consentLinkError?.code !== "42703") {
++          console.warn("Unable to link document-upload consent to appointment:", consentLinkError.message);
++        }
++      }
++
+       await insertPatientNotification(db, {
+         userId,
+         type: "appointment",
+@@ -2219,7 +2233,48 @@ function createPatientPortalRouter({
+     }
+   });
+ 
++  router.post("/consents/document-upload", async (req, res) => {
++    if (req.body?.accepted !== true && String(req.body?.accepted || "").toLowerCase() !== "true") {
++      return res.status(400).json({
++        message: "Check the authorization box to continue, or book without uploading documents.",
++      });
++    }
++    try {
++      const consent = await documentUploadConsent.recordAcceptedConsent(db, {
++        patientId: userIdFor(req),
++        actor: {
++          actorId: userIdFor(req),
++          actorName: req.user?.fullName || req.user?.name || "Patient",
++          actorRole: "patient",
++        },
++      });
++      return res.status(201).json({
++        consent,
++        message: "Document-upload authorization recorded. You may attach an optional supporting file.",
++      });
++    } catch (error) {
++      if (error?.code === "42P01") {
++        return res.status(503).json({
++          message: "Document-upload consent is not available yet. Ask the clinic to apply the latest migrations.",
++        });
++      }
++      console.error("Document-upload consent error:", error.message);
++      return res.status(500).json({ message: "Unable to record document-upload authorization." });
++    }
++  });
++
+   router.post("/uploads/medical-document", medicalUpload.single("file"), async (req, res) => {
++    const consentId = req.body?.consentId || req.body?.documentUploadConsentId || req.get("x-document-upload-consent-id");
++    try {
++      await documentUploadConsent.requireAcceptedConsent(db, {
++        patientId: userIdFor(req),
++        consentId,
++      });
++    } catch (consentError) {
++      if (req.file?.path) fs.unlink(req.file.path, () => {});
++      return res.status(consentError.status || 403).json({ message: consentError.message });
++    }
++
+     try {
+       medicalDocuments.validateMedicalUpload(req.file);
+     } catch (validationError) {
+@@ -2283,6 +2338,17 @@ function createPatientPortalRouter({
+         entityId: documentId,
+       });
+       rememberPatientUpload(req.file);
++      try {
++        await documentUploadConsent.attachDocumentToConsent(db, {
++          patientId: userId,
++          consentId,
++          documentId,
++        });
++      } catch (consentAttachError) {
++        if (consentAttachError?.code !== "42P01" && consentAttachError?.code !== "42703") {
++          console.warn("Unable to attach document id to consent:", consentAttachError.message);
++        }
++      }
+ 
+       return res.status(201).json({
+         message: "Dental document saved for your dentist to review.",
+diff --git a/backend/scripts/migrate-document-upload-consent.js b/backend/scripts/migrate-document-upload-consent.js
+new file mode 100644
+index 0000000..3a36676
+--- /dev/null
++++ b/backend/scripts/migrate-document-upload-consent.js
+@@ -0,0 +1,20 @@
++"use strict";
++
++const db = require("../db");
++const { applyDocumentUploadConsentSchema } = require("../services/documentUploadConsent");
++
++async function migrate() {
++  const result = await applyDocumentUploadConsentSchema(db);
++  console.log(`Applied migrations/${result.file} (patient document-upload consent).`);
++}
++
++if (require.main === module) {
++  migrate()
++    .then(() => process.exit(0))
++    .catch((error) => {
++      console.error("Document-upload consent migration failed:", error.message);
++      process.exit(1);
++    });
++}
++
++module.exports = { migrate };
+diff --git a/backend/server.js b/backend/server.js
+index 3b1016a..298a304 100644
+--- a/backend/server.js
++++ b/backend/server.js
+@@ -333,6 +333,7 @@ const {
+ } = require("./services/queueDayClosure");
+ const queueDayClosureJob = createQueueDayClosureJob({ db });
+ const queueSmsJob = clinicSms.createQueueSmsJob();
++const { applyDocumentUploadConsentSchema } = require("./services/documentUploadConsent");
+ 
+ app.post(
+   "/api/internal/backups/run",
+@@ -428,6 +429,11 @@ if (require.main === module) {
+       .catch((error) => {
+         console.error("Backup schema apply failed:", error.message);
+       });
++    applyDocumentUploadConsentSchema(db)
++      .then((result) => console.log(`Document-upload consent schema ready (${result.file}).`))
++      .catch((error) => {
++        console.error("Document-upload consent schema apply failed:", error.message);
++      });
+     console.log("Cleaning reminder SMS job scheduled (every 4–6 months based on last visit).");
+     console.log("Appointment reminder SMS job scheduled (24h and 10h before confirmed visits).");
+     console.log("Document sync temporary scans expire after 24 hours (server clock).");
+diff --git a/backend/services/documentUploadConsent.js b/backend/services/documentUploadConsent.js
+new file mode 100644
+index 0000000..d7b01bc
+--- /dev/null
++++ b/backend/services/documentUploadConsent.js
+@@ -0,0 +1,144 @@
++"use strict";
++
++const crypto = require("crypto");
++const fs = require("fs");
++const path = require("path");
++const { writeAdminAudit } = require("./adminAudit");
++
++const CONSENT_VERSION = "v1.0";
++const CONSENT_PURPOSE = "appointment_supporting_document_upload";
++const MIGRATION_FILE = "068_patient_document_upload_consent.sql";
++const MISSING_CONSENT_MESSAGE =
++  "Authorize document upload before attaching supporting dental records. Booking can continue without files.";
++
++async function applyDocumentUploadConsentSchema(db) {
++  await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", MIGRATION_FILE), "utf8"));
++  return { file: MIGRATION_FILE };
++}
++
++function mapConsent(row) {
++  if (!row) return null;
++  return {
++    id: row.id,
++    patientId: row.patient_id,
++    appointmentId: row.appointment_id == null ? null : Number(row.appointment_id),
++    documentId: row.document_id || null,
++    consentStatus: row.consent_status,
++    consentedAt: row.consented_at,
++    consentVersion: row.consent_version,
++    purpose: row.purpose,
++  };
++}
++
++function missingConsentError() {
++  const error = new Error(MISSING_CONSENT_MESSAGE);
++  error.status = 403;
++  return error;
++}
++
++async function recordAcceptedConsent(db, { patientId, actor = {} } = {}) {
++  const id = crypto.randomUUID();
++  const result = await db.query(
++    `INSERT INTO patient_document_upload_consents (
++       id, patient_id, appointment_id, document_id, consent_status, consented_at, consent_version, purpose
++     ) VALUES ($1, $2, NULL, NULL, 'accepted', CURRENT_TIMESTAMP, $3, $4)
++     RETURNING id, patient_id, appointment_id, document_id, consent_status, consented_at, consent_version, purpose`,
++    [id, String(patientId), CONSENT_VERSION, CONSENT_PURPOSE]
++  );
++  const consent = mapConsent(result.rows[0]);
++  await writeAdminAudit(db, {
++    actorId: actor.actorId || patientId,
++    actorName: actor.actorName || "Patient",
++    actorRole: actor.actorRole || "patient",
++    action: "document_upload_consent_accepted",
++    targetType: "document_upload_consent",
++    targetId: consent.id,
++    targetLabel: CONSENT_PURPOSE,
++    result: "success",
++    detail: `Patient accepted ${CONSENT_VERSION} consent for optional appointment supporting-document upload. This is not consent to undergo treatment.`,
++  });
++  return consent;
++}
++
++async function requireAcceptedConsent(db, { patientId, consentId } = {}) {
++  const id = String(consentId || "").trim();
++  if (!id) {
++    throw missingConsentError();
++  }
++  let result;
++  try {
++    result = await db.query(
++      `SELECT id, patient_id, appointment_id, document_id, consent_status, consented_at, consent_version, purpose
++       FROM patient_document_upload_consents
++       WHERE id = $1
++         AND patient_id = $2
++         AND consent_status = 'accepted'
++         AND consent_version = $3
++         AND purpose = $4
++       LIMIT 1`,
++      [id, String(patientId), CONSENT_VERSION, CONSENT_PURPOSE]
++    );
++  } catch (error) {
++    if (error?.code === "42P01") throw missingConsentError();
++    throw error;
++  }
++  if (!result.rows.length) {
++    throw missingConsentError();
++  }
++  return mapConsent(result.rows[0]);
++}
++
++async function attachDocumentToConsent(db, { patientId, consentId, documentId } = {}) {
++  if (!consentId || !documentId) return null;
++  try {
++    const result = await db.query(
++      `UPDATE patient_document_upload_consents
++       SET document_id = COALESCE(document_id, $2)
++       WHERE id = $1
++         AND patient_id = $3
++       RETURNING id, patient_id, appointment_id, document_id, consent_status, consented_at, consent_version, purpose`,
++      [String(consentId), String(documentId), String(patientId)]
++    );
++    return mapConsent(result.rows[0]);
++  } catch (error) {
++    if (error?.code === "42P01") return null;
++    throw error;
++  }
++}
++
++async function linkConsentToAppointment(db, { patientId, appointmentId, consentId = null, documentId = null } = {}) {
++  if (!appointmentId) return null;
++  const params = [appointmentId, documentId || null, String(patientId), CONSENT_PURPOSE];
++  let sql = `
++    UPDATE patient_document_upload_consents
++    SET appointment_id = $1,
++        document_id = COALESCE($2, document_id)
++    WHERE patient_id = $3
++      AND purpose = $4
++      AND appointment_id IS NULL
++  `;
++  if (consentId) {
++    sql += ` AND id = $5`;
++    params.push(String(consentId));
++  }
++  sql += ` RETURNING id, patient_id, appointment_id, document_id, consent_status, consented_at, consent_version, purpose`;
++  try {
++    const result = await db.query(sql, params);
++    return mapConsent(result.rows[0]);
++  } catch (error) {
++    if (error?.code === "42P01") return null;
++    throw error;
++  }
++}
++
++module.exports = {
++  CONSENT_VERSION,
++  CONSENT_PURPOSE,
++  MISSING_CONSENT_MESSAGE,
++  applyDocumentUploadConsentSchema,
++  mapConsent,
++  recordAcceptedConsent,
++  requireAcceptedConsent,
++  attachDocumentToConsent,
++  linkConsentToAppointment,
++};
+diff --git a/backend/test/documentUploadConsent.test.js b/backend/test/documentUploadConsent.test.js
+new file mode 100644
+index 0000000..a7631ce
+--- /dev/null
++++ b/backend/test/documentUploadConsent.test.js
+@@ -0,0 +1,42 @@
++"use strict";
++
++const assert = require("node:assert/strict");
++const test = require("node:test");
++const documentUploadConsent = require("../services/documentUploadConsent");
++
++test("missing consent id is a closed 403, not an upload success", () => {
++  return documentUploadConsent
++    .requireAcceptedConsent(
++      {
++        async query() {
++          return { rows: [] };
++        },
++      },
++      { patientId: "patient-1" }
++    )
++    .then(() => {
++      throw new Error("expected rejection");
++    })
++    .catch((error) => {
++      assert.equal(error.status, 403);
++      assert.match(error.message, /Authorize document upload/);
++    });
++});
++
++test("accepted consent mapping keeps version, purpose, and patient", () => {
++  const mapped = documentUploadConsent.mapConsent({
++    id: "c1",
++    patient_id: "patient-1",
++    appointment_id: 12,
++    document_id: "doc-1",
++    consent_status: "accepted",
++    consented_at: "2026-12-25T08:00:00.000Z",
++    consent_version: "v1.0",
++    purpose: "appointment_supporting_document_upload",
++  });
++  assert.equal(mapped.patientId, "patient-1");
++  assert.equal(mapped.appointmentId, 12);
++  assert.equal(mapped.consentStatus, "accepted");
++  assert.equal(mapped.consentVersion, documentUploadConsent.CONSENT_VERSION);
++  assert.equal(mapped.purpose, documentUploadConsent.CONSENT_PURPOSE);
++});
+diff --git a/backend/test/medicalDocumentUpload.test.js b/backend/test/medicalDocumentUpload.test.js
+index c69606b..ed8b948 100644
+--- a/backend/test/medicalDocumentUpload.test.js
++++ b/backend/test/medicalDocumentUpload.test.js
+@@ -75,7 +75,7 @@ async function listen(app) {
+ 
+ async function startPatientPortal({ userId = "patient-1", role = "patient", documents = [] } = {}) {
+   const uploadDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "dentasync-medical-"));
+-  const store = { documents, appointments: [] };
++  const store = { documents, appointments: [], consents: [] };
+   const app = express();
+   app.use(express.json());
+   app.use(
+@@ -83,6 +83,58 @@ async function startPatientPortal({ userId = "patient-1", role = "patient", docu
+     createPatientPortalRouter({
+       db: {
+         async query(sql, params = []) {
++          if (
++            /^\s*(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT)\b/i.test(sql) ||
++            sql.includes("INSERT INTO admin_portal_audit_logs")
++          ) {
++            return { rows: [{}] };
++          }
++          if (sql.includes("INSERT INTO patient_document_upload_consents")) {
++            const row = {
++              id: params[0],
++              patient_id: params[1],
++              appointment_id: null,
++              document_id: null,
++              consent_status: "accepted",
++              consented_at: new Date().toISOString(),
++              consent_version: params[2],
++              purpose: params[3],
++            };
++            store.consents.push(row);
++            return { rows: [row] };
++          }
++          if (sql.includes("FROM patient_document_upload_consents") && sql.includes("consent_status = 'accepted'")) {
++            const [id, owner] = params;
++            return {
++              rows: store.consents.filter(
++                (row) => row.id === id && String(row.patient_id) === String(owner) && row.consent_status === "accepted"
++              ),
++            };
++          }
++          if (sql.includes("UPDATE patient_document_upload_consents") && sql.includes("SET appointment_id")) {
++            const appointmentId = params[0];
++            const documentId = params[1];
++            const owner = params[2];
++            const consentId = params[4];
++            const row = store.consents.find(
++              (item) =>
++                String(item.patient_id) === String(owner) &&
++                item.appointment_id == null &&
++                (!consentId || item.id === consentId)
++            );
++            if (row) {
++              row.appointment_id = appointmentId;
++              if (documentId) row.document_id = documentId;
++            }
++            return { rows: row ? [row] : [] };
++          }
++          if (sql.includes("UPDATE patient_document_upload_consents") && sql.includes("SET document_id")) {
++            const row = store.consents.find(
++              (item) => item.id === params[0] && String(item.patient_id) === String(params[2])
++            );
++            if (row && params[1]) row.document_id = row.document_id || params[1];
++            return { rows: row ? [row] : [] };
++          }
+           if (
+             sql.includes("FROM admin_portal_settings") ||
+             sql.includes("FROM clinic_schedule") ||
+@@ -324,14 +376,25 @@ async function startDentistPortal({
+   };
+ }
+ 
+-async function postFile(url, { name, type, bytes, category = "medical_clearance", description } = {}) {
++async function postFile(url, { name, type, bytes, category = "medical_clearance", description, consentId } = {}) {
+   const form = new FormData();
+   form.append("file", new Blob([bytes], { type }), name);
+   if (category) form.append("category", category);
+   if (description) form.append("description", description);
++  if (consentId) form.append("consentId", consentId);
+   return fetch(url, { method: "POST", body: form });
+ }
+ 
++async function acceptConsent(portal) {
++  const response = await fetch(`${portal.url}/consents/document-upload`, {
++    method: "POST",
++    headers: { "Content-Type": "application/json" },
++    body: JSON.stringify({ accepted: true }),
++  });
++  const body = await response.json();
++  return { status: response.status, body, consentId: body.consent?.id };
++}
++
+ test("validateMedicalUpload accepts PDF JPEG and PNG and rejects spoofed files", () => {
+   const pdfPath = path.join(os.tmpdir(), `medical-${Date.now()}.pdf`);
+   fs.writeFileSync(pdfPath, PDF_BYTES);
+@@ -397,10 +460,12 @@ test("resolveStoredPath never leaves the upload directory", () => {
+ test("patient medical upload stores the file under a generated name", async () => {
+   const portal = await startPatientPortal();
+   try {
++    const { consentId } = await acceptConsent(portal);
+     const response = await postFile(`${portal.url}/uploads/medical-document`, {
+       name: "physician-clearance.pdf",
+       type: "application/pdf",
+       bytes: PDF_BYTES,
++      consentId,
+     });
+     assert.equal(response.status, 201);
+     const body = await response.json();
+@@ -424,11 +489,13 @@ test("patient medical upload stores the file under a generated name", async () =
+ test("patient medical upload requires a document type", async () => {
+   const portal = await startPatientPortal();
+   try {
++    const { consentId } = await acceptConsent(portal);
+     const response = await postFile(`${portal.url}/uploads/medical-document`, {
+       name: "physician-clearance.pdf",
+       type: "application/pdf",
+       bytes: PDF_BYTES,
+       category: "",
++      consentId,
+     });
+     assert.equal(response.status, 400);
+     assert.match((await response.json()).message, /document type/i);
+@@ -441,16 +508,19 @@ test("patient medical upload requires a document type", async () => {
+ test("patient medical upload accepts JPEG and PNG", async () => {
+   const portal = await startPatientPortal();
+   try {
++    const { consentId } = await acceptConsent(portal);
+     const jpeg = await postFile(`${portal.url}/uploads/medical-document`, {
+       name: "clearance.jpg",
+       type: "image/jpeg",
+       bytes: JPEG_BYTES,
++      consentId,
+     });
+     assert.equal(jpeg.status, 201);
+     const png = await postFile(`${portal.url}/uploads/medical-document`, {
+       name: "clearance.png",
+       type: "image/png",
+       bytes: PNG_BYTES,
++      consentId,
+     });
+     assert.equal(png.status, 201);
+   } finally {
+@@ -461,10 +531,12 @@ test("patient medical upload accepts JPEG and PNG", async () => {
+ test("patient medical upload rejects unsupported and tampered files", async () => {
+   const portal = await startPatientPortal();
+   try {
++    const { consentId } = await acceptConsent(portal);
+     const exe = await postFile(`${portal.url}/uploads/medical-document`, {
+       name: "payload.exe",
+       type: "application/octet-stream",
+       bytes: Buffer.from("MZ"),
++      consentId,
+     });
+     assert.equal(exe.status, 400);
+ 
+@@ -472,6 +544,7 @@ test("patient medical upload rejects unsupported and tampered files", async () =
+       name: "clearance.pdf",
+       type: "application/pdf",
+       bytes: Buffer.from("<html><script>alert(1)</script></html>"),
++      consentId,
+     });
+     assert.equal(spoofed.status, 400);
+     assert.match((await spoofed.json()).message, /not a valid PDF/);
+@@ -510,12 +583,14 @@ test("HMO authorization upload accepts a valid PDF and rejects renamed mismatche
+ test("patient medical upload rejects oversized files", async () => {
+   const portal = await startPatientPortal();
+   try {
++    const { consentId } = await acceptConsent(portal);
+     const oversized = Buffer.alloc(medicalDocuments.MAX_UPLOAD_BYTES + 16, 0x41);
+     oversized.set(Buffer.from("%PDF-1.4"), 0);
+     const response = await postFile(`${portal.url}/uploads/medical-document`, {
+       name: "huge.pdf",
+       type: "application/pdf",
+       bytes: oversized,
++      consentId,
+     });
+     assert.equal(response.status, 400);
+     assert.match((await response.json()).message, /5 MB/i);
+@@ -549,10 +624,12 @@ test("booking without a medical document still creates the appointment", async (
+ test("booking links an owned medical document to the appointment", async () => {
+   const portal = await startPatientPortal();
+   try {
++    const { consentId } = await acceptConsent(portal);
+     const upload = await postFile(`${portal.url}/uploads/medical-document`, {
+       name: "clearance.pdf",
+       type: "application/pdf",
+       bytes: PDF_BYTES,
++      consentId,
+     });
+     const document = (await upload.json()).document;
+     const response = await fetch(`${portal.url}/appointments`, {
+@@ -564,11 +641,15 @@ test("booking links an owned medical document to the appointment", async () => {
+         appointmentTime: "10:00",
+         coverageType: "self_pay",
+         medicalDocumentId: document.id,
++        consentId,
+       }),
+     });
+     assert.equal(response.status, 201);
+-    assert.equal(portal.store.documents[0].appointment_id, 88);
++    const appointmentId = (await response.json()).appointment.id;
++    assert.equal(portal.store.documents[0].appointment_id, appointmentId);
+     assert.equal(portal.store.documents[0].user_id, "patient-1");
++    assert.equal(portal.store.consents[0].appointment_id, appointmentId);
++    assert.equal(portal.store.consents[0].consent_status, "accepted");
+   } finally {
+     await portal.close();
+   }
+@@ -577,12 +658,14 @@ test("booking links an owned medical document to the appointment", async () => {
+ test("patient medical upload stores the description the dentist will see", async () => {
+   const portal = await startPatientPortal();
+   try {
++    const { consentId } = await acceptConsent(portal);
+     const response = await postFile(`${portal.url}/uploads/medical-document`, {
+       name: "scan.pdf",
+       type: "application/pdf",
+       bytes: PDF_BYTES,
+       category: "medical_clearance",
+       description: "Medical Clearance",
++      consentId,
+     });
+     assert.equal(response.status, 201);
+     const body = await response.json();
+@@ -595,6 +678,71 @@ test("patient medical upload stores the description the dentist will see", async
+   }
+ });
+ 
++test("direct medical upload without accepted consent is rejected", async () => {
++  const portal = await startPatientPortal();
++  try {
++    const response = await postFile(`${portal.url}/uploads/medical-document`, {
++      name: "clearance.pdf",
++      type: "application/pdf",
++      bytes: PDF_BYTES,
++    });
++    assert.equal(response.status, 403);
++    assert.match((await response.json()).message, /Authorize document upload/i);
++    assert.equal(portal.store.documents.length, 0);
++  } finally {
++    await portal.close();
++  }
++});
++
++test("declining consent does not record authorization or allow upload", async () => {
++  const portal = await startPatientPortal();
++  try {
++    const declined = await fetch(`${portal.url}/consents/document-upload`, {
++      method: "POST",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({ accepted: false }),
++    });
++    assert.equal(declined.status, 400);
++    assert.equal(portal.store.consents.length, 0);
++    const response = await postFile(`${portal.url}/uploads/medical-document`, {
++      name: "clearance.pdf",
++      type: "application/pdf",
++      bytes: PDF_BYTES,
++    });
++    assert.equal(response.status, 403);
++  } finally {
++    await portal.close();
++  }
++});
++
++test("accepted consent then booking without a file still creates the appointment", async () => {
++  const portal = await startPatientPortal();
++  try {
++    const { status, consentId } = await acceptConsent(portal);
++    assert.equal(status, 201);
++    assert.equal(portal.store.consents[0].consent_version, "v1.0");
++    assert.equal(portal.store.consents[0].purpose, "appointment_supporting_document_upload");
++    const response = await fetch(`${portal.url}/appointments`, {
++      method: "POST",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({
++        serviceId: "cleaning",
++        appointmentDate: "2099-12-19",
++        appointmentTime: "13:00",
++        coverageType: "self_pay",
++        consentId,
++      }),
++    });
++    const booked = await response.json();
++    assert.equal(response.status, 201, booked.message || JSON.stringify(booked));
++    assert.equal(portal.store.appointments.length, 1);
++    assert.equal(portal.store.documents.length, 0);
++    assert.equal(portal.store.consents[0].appointment_id, booked.appointment.id);
++  } finally {
++    await portal.close();
++  }
++});
++
+ test("booking rejects another patient's medical document id", async () => {
+   const portal = await startPatientPortal();
+   try {
+diff --git a/frontend/src/api.js b/frontend/src/api.js
+index 580451e..63374b0 100644
+--- a/frontend/src/api.js
++++ b/frontend/src/api.js
+@@ -269,11 +269,18 @@ export const api = {
+     data.append("file", file);
+     return request("/patient/uploads/hmo-authorization", { method: "POST", body: data });
+   },
+-  uploadMedicalDocument: (file, category, description) => {
++  acceptDocumentUploadConsent: () =>
++    request("/patient/consents/document-upload", {
++      method: "POST",
++      body: { accepted: true },
++      silent: true,
++    }),
++  uploadMedicalDocument: (file, category, description, consentId) => {
+     const data = new FormData();
+     data.append("file", file);
+     if (category) data.append("category", category);
+     if (description) data.append("description", description);
++    if (consentId) data.append("consentId", consentId);
+     return request("/patient/uploads/medical-document", { method: "POST", body: data, silent: true });
+   },
+   removeMedicalDocument: (documentId) =>
+diff --git a/frontend/src/components/PatientDocumentConsentModal.jsx b/frontend/src/components/PatientDocumentConsentModal.jsx
+new file mode 100644
+index 0000000..96db8e9
+--- /dev/null
++++ b/frontend/src/components/PatientDocumentConsentModal.jsx
+@@ -0,0 +1,77 @@
++import { createPortal } from "react-dom";
++import { ShieldCheck, X } from "lucide-react";
++
++export const DOCUMENT_UPLOAD_CONSENT_TITLE = "Patient Consent and Authorization";
++
++export const DOCUMENT_UPLOAD_CONSENT_PARAGRAPHS = [
++  "By uploading dental documents such as X-rays, dental certificates, medical certificates, or other relevant dental records, you voluntarily authorize Amethyst Dental Clinic to collect, store, access, and allow its authorized dentist to review the submitted documents for dental assessment, consultation, and treatment planning.",
++  "Your documents will be handled confidentially and accessed only by authorized clinic personnel for legitimate dental care and administrative purposes.",
++  "Uploading documents is entirely optional. You may continue with your appointment booking without submitting supporting documents.",
++];
++
++export const DOCUMENT_UPLOAD_CONSENT_CHECKBOX_LABEL =
++  "I have read and understood the above notice, and I voluntarily authorize Amethyst Dental Clinic to collect and allow its authorized dentist to review the documents I submit.";
++
++export function PatientDocumentConsentModal({
++  open,
++  checked,
++  onCheckedChange,
++  onAgree,
++  onDecline,
++  busy = false,
++}) {
++  if (!open || typeof document === "undefined") return null;
++
++  return createPortal(
++    <div className="legal-modal-backdrop booking-consent-backdrop">
++      <div
++        className="legal-modal booking-consent-modal"
++        role="dialog"
++        aria-modal="true"
++        aria-labelledby="booking-consent-title"
++      >
++        <header className="legal-modal__header">
++          <h2 id="booking-consent-title">
++            <ShieldCheck size={18} aria-hidden="true" /> {DOCUMENT_UPLOAD_CONSENT_TITLE}
++          </h2>
++          <button
++            type="button"
++            className="booking-summary__close"
++            aria-label="Close consent notice"
++            onClick={onDecline}
++            disabled={busy}
++          >
++            <X size={16} />
++          </button>
++        </header>
++        <div className="legal-modal__body booking-consent-modal__body">
++          {DOCUMENT_UPLOAD_CONSENT_PARAGRAPHS.map((paragraph) => (
++            <p key={paragraph}>{paragraph}</p>
++          ))}
++          <p className="booking-consent-modal__scope">
++            This authorization is only for optional supporting documents. It is not consent to undergo a dental
++            procedure or treatment.
++          </p>
++          <label className="auth-consent__check booking-consent-modal__check">
++            <input
++              type="checkbox"
++              checked={Boolean(checked)}
++              onChange={(event) => onCheckedChange(event.target.checked)}
++              disabled={busy}
++            />
++            <span>{DOCUMENT_UPLOAD_CONSENT_CHECKBOX_LABEL}</span>
++          </label>
++        </div>
++        <div className="legal-modal__actions booking-consent-modal__actions">
++          <button type="button" className="button button--secondary" onClick={onDecline} disabled={busy}>
++            Cancel / Do Not Agree
++          </button>
++          <button type="button" className="button button--primary" onClick={onAgree} disabled={busy || !checked}>
++            Agree and Continue
++          </button>
++        </div>
++      </div>
++    </div>,
++    document.body
++  );
++}
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index ef32b9c..6c1bd17 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -3323,6 +3323,97 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+   margin-top: 0.35rem;
+ }
+ 
++.booking-medical-docs.is-locked .booking-medical-docs__fields,
++.booking-medical-docs.is-locked .booking-medical-docs__picker .button--primary {
++  opacity: 0.55;
++}
++
++.booking-consent-hint {
++  margin: 0;
++  padding: 0.55rem 0.7rem;
++  border: 1px dashed var(--border-strong);
++  border-radius: 12px;
++  background: var(--amber-wash);
++  color: var(--text);
++  font-size: 0.74rem;
++  line-height: 1.45;
++}
++
++.booking-consent-hint--ok {
++  border-style: solid;
++  border-color: rgba(22, 133, 103, 0.28);
++  background: var(--emerald-wash);
++}
++
++.booking-consent-modal h2 {
++  display: flex;
++  align-items: center;
++  gap: 0.45rem;
++  margin: 0;
++  font-size: 1.08rem;
++  letter-spacing: -0.03em;
++}
++
++.booking-consent-modal__body {
++  display: grid;
++  gap: 0.75rem;
++}
++
++.booking-consent-modal__body p {
++  margin: 0;
++  color: var(--text);
++  font-size: 0.84rem;
++  line-height: 1.55;
++}
++
++.booking-consent-modal__scope {
++  padding: 0.55rem 0.7rem;
++  border-radius: 12px;
++  background: var(--surface-muted);
++  color: var(--text-muted) !important;
++  font-size: 0.76rem !important;
++}
++
++.booking-consent-modal__check {
++  padding: 0.7rem 0.75rem;
++  border: 1px solid var(--border-strong);
++  border-radius: 12px;
++  background: var(--violet-wash);
++}
++
++.booking-consent-modal__actions {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 0.5rem;
++}
++
++.booking-consent-modal__actions .button--secondary {
++  color: var(--danger);
++}
++
++.booking-consent-modal__actions .button:disabled {
++  opacity: 0.45;
++  cursor: not-allowed;
++}
++
++@media (max-width: 520px) {
++  .booking-consent-backdrop {
++    padding: 0.5rem;
++    align-items: end;
++  }
++
++  .booking-consent-modal {
++    width: 100%;
++    max-height: min(92vh, calc(100vh - 1rem));
++    border-radius: 16px 16px 12px 12px;
++  }
++
++  .booking-consent-modal__actions .button {
++    flex: 1;
++    min-width: 0;
++  }
++}
++
+ .booking-medical-docs h3 {
+   margin: 0.1rem 0 0;
+   font-size: 0.98rem;
+diff --git a/frontend/src/pages/AppointmentsPage.jsx b/frontend/src/pages/AppointmentsPage.jsx
+index c28ba7e..8fd0957 100644
+--- a/frontend/src/pages/AppointmentsPage.jsx
++++ b/frontend/src/pages/AppointmentsPage.jsx
+@@ -17,6 +17,7 @@ import {
+ import { api } from "../api";
+ import { EmptyState, ErrorState, LoadingState, SectionHeading } from "../components/UI";
+ import { ConfirmDialog } from "../components/ConfirmDialog";
++import { PatientDocumentConsentModal } from "../components/PatientDocumentConsentModal";
+ import { RescheduleAppointmentModal } from "../components/RescheduleAppointmentModal";
+ import {
+   canManageAppointment,
+@@ -487,7 +488,12 @@ export function AppointmentsPage() {
+   const [medicalUploadError, setMedicalUploadError] = useState("");
+   const [medicalUploadSuccess, setMedicalUploadSuccess] = useState("");
+   const [medicalUploading, setMedicalUploading] = useState(false);
++  const [documentConsentOpen, setDocumentConsentOpen] = useState(false);
++  const [documentConsentChecked, setDocumentConsentChecked] = useState(false);
++  const [documentConsentId, setDocumentConsentId] = useState("");
++  const [documentConsentBusy, setDocumentConsentBusy] = useState(false);
+   const medicalFileInputRef = useRef(null);
++  const documentUploadAuthorized = Boolean(documentConsentId);
+   const [cancelTarget, setCancelTarget] = useState(null);
+   const [cancelBusy, setCancelBusy] = useState(false);
+   const [rescheduleTarget, setRescheduleTarget] = useState(null);
+@@ -863,8 +869,56 @@ export function AppointmentsPage() {
+     setVisitSummaryOpen(false);
+   }
+ 
++  function resetDocumentConsent() {
++    setDocumentConsentOpen(false);
++    setDocumentConsentChecked(false);
++    setDocumentConsentId("");
++    setDocumentConsentBusy(false);
++  }
++
++  function openDocumentConsent() {
++    setDocumentConsentChecked(false);
++    setDocumentConsentOpen(true);
++    setMedicalUploadError("");
++  }
++
++  async function agreeDocumentConsent() {
++    if (!documentConsentChecked || documentConsentBusy) return;
++    setDocumentConsentBusy(true);
++    setMedicalUploadError("");
++    try {
++      const response = await api.acceptDocumentUploadConsent();
++      setDocumentConsentId(response.consent?.id || "");
++      setDocumentConsentOpen(false);
++      setDocumentConsentChecked(false);
++    } catch (consentError) {
++      setMedicalUploadError(consentError.message || "Unable to record authorization.");
++    } finally {
++      setDocumentConsentBusy(false);
++    }
++  }
++
++  function declineDocumentConsent() {
++    if (documentConsentBusy) return;
++    setDocumentConsentOpen(false);
++    setDocumentConsentChecked(false);
++  }
++
++  function requestDocumentUploadAccess() {
++    if (documentUploadAuthorized) {
++      medicalFileInputRef.current?.click();
++      return;
++    }
++    openDocumentConsent();
++  }
++
+   async function uploadMedicalDocument(file) {
+     if (!file) return;
++    if (!documentConsentId) {
++      setMedicalUploadError("Authorize document upload before attaching a file, or continue booking without one.");
++      openDocumentConsent();
++      return;
++    }
+     setMedicalUploadError("");
+     setMedicalUploadSuccess("");
+     if (!medicalDocumentType) {
+@@ -884,7 +938,7 @@ export function AppointmentsPage() {
+     }
+     setMedicalUploading(true);
+     try {
+-      const response = await api.uploadMedicalDocument(file, medicalDocumentType, description);
++      const response = await api.uploadMedicalDocument(file, medicalDocumentType, description, documentConsentId);
+       setMedicalDocument({
+         ...response.document,
+         name: response.document?.name || description,
+@@ -965,6 +1019,7 @@ export function AppointmentsPage() {
+         forPatientUserId: form.forPatientUserId || undefined,
+         authorizationDocumentId,
+         medicalDocumentId: medicalDocument?.id || undefined,
++        consentId: documentConsentId || undefined,
+       });
+       setSuccess(
+         `${response.appointment.treatment} was submitted for ${displayDate(response.appointment.date)}.`
+@@ -987,8 +1042,10 @@ export function AppointmentsPage() {
+       setMedicalDocument(null);
+       setPendingMedicalFile(null);
+       setMedicalDocumentType("");
++      setMedicalDocumentDescription("");
+       setMedicalUploadError("");
+       setMedicalUploadSuccess("");
++      resetDocumentConsent();
+       setVisitSummaryOpen(false);
+       setBookingStep(1);
+       await load();
+@@ -1683,15 +1740,26 @@ export function AppointmentsPage() {
+                 <span className="eyebrow">Optional</span>
+                 <strong>Dental documents</strong>
+               </summary>
+-              <section className="booking-medical-docs">
++              <section className={`booking-medical-docs${documentUploadAuthorized ? "" : " is-locked"}`}>
+                 <p>
+                   Upload a supporting file for your dentist if you already have one. PDF, JPG, or PNG — up to 5 MB.
++                  This step is optional — you can finish booking without attaching a file.
+                 </p>
++                {!documentUploadAuthorized ? (
++                  <p className="booking-consent-hint" role="status">
++                    Document upload stays locked until you agree to the Patient Consent and Authorization notice.
++                  </p>
++                ) : (
++                  <p className="booking-consent-hint booking-consent-hint--ok" role="status">
++                    Authorization recorded. You may attach one supporting file, or skip this step.
++                  </p>
++                )}
+                 <div className="booking-medical-docs__fields">
+                   <label className="field booking-medical-docs__type">
+                     <span>Document Type</span>
+                     <select
+                       value={medicalDocumentType}
++                      disabled={!documentUploadAuthorized}
+                       onChange={(event) => {
+                         const nextType = event.target.value;
+                         const next = medicalDocumentTypes.find((item) => item.id === nextType);
+@@ -1718,6 +1786,7 @@ export function AppointmentsPage() {
+                     <span>Document description</span>
+                     <input
+                       value={medicalDocumentDescription}
++                      disabled={!documentUploadAuthorized}
+                       onChange={(event) => {
+                         setMedicalUploadError("");
+                         setMedicalDocumentDescription(event.target.value);
+@@ -1732,6 +1801,7 @@ export function AppointmentsPage() {
+                   className="booking-medical-docs__input"
+                   type="file"
+                   accept=".pdf,image/jpeg,image/png,.jpg,.jpeg,.png"
++                  disabled={!documentUploadAuthorized}
+                   onChange={(event) => {
+                     const file = event.target.files?.[0] || null;
+                     setPendingMedicalFile(file);
+@@ -1743,15 +1813,20 @@ export function AppointmentsPage() {
+                   <button
+                     type="button"
+                     className="button button--secondary"
+-                    disabled={medicalUploading}
+-                    onClick={() => medicalFileInputRef.current?.click()}
++                    disabled={medicalUploading || documentConsentBusy}
++                    onClick={requestDocumentUploadAccess}
+                   >
+-                    <FileText size={16} /> {pendingMedicalFile ? "Change file" : "Choose file"}
++                    <FileText size={16} />{" "}
++                    {documentUploadAuthorized
++                      ? pendingMedicalFile
++                        ? "Change file"
++                        : "Choose file"
++                      : "Review consent to upload"}
+                   </button>
+                   <button
+                     type="button"
+                     className="button button--primary"
+-                    disabled={medicalUploading || !pendingMedicalFile}
++                    disabled={medicalUploading || !pendingMedicalFile || !documentUploadAuthorized}
+                     onClick={() => uploadMedicalDocument(pendingMedicalFile)}
+                   >
+                     <FileUp size={16} /> {medicalUploading ? "Uploading…" : "Upload"}
+@@ -1943,6 +2018,14 @@ export function AppointmentsPage() {
+             )
+           : null}
+       </form>
++      <PatientDocumentConsentModal
++        open={documentConsentOpen}
++        checked={documentConsentChecked}
++        onCheckedChange={setDocumentConsentChecked}
++        onAgree={agreeDocumentConsent}
++        onDecline={declineDocumentConsent}
++        busy={documentConsentBusy}
++      />
+     </div>
+   );
+ }
+diff --git a/frontend/src/pages/appointmentDocumentConsent.test.js b/frontend/src/pages/appointmentDocumentConsent.test.js
+new file mode 100644
+index 0000000..3019085
+--- /dev/null
++++ b/frontend/src/pages/appointmentDocumentConsent.test.js
+@@ -0,0 +1,44 @@
++import assert from "node:assert/strict";
++import fs from "node:fs";
++import path from "node:path";
++import test from "node:test";
++import { fileURLToPath } from "node:url";
++
++const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
++const page = fs.readFileSync(path.join(root, "pages", "AppointmentsPage.jsx"), "utf8");
++const modal = fs.readFileSync(path.join(root, "components", "PatientDocumentConsentModal.jsx"), "utf8");
++const css = fs.readFileSync(path.join(root, "index.css"), "utf8");
++const api = fs.readFileSync(path.join(root, "api.js"), "utf8");
++
++test("booking shows Patient Consent and Authorization before optional document upload", () => {
++  assert.match(page, /PatientDocumentConsentModal/);
++  assert.match(page, /Review consent to upload/);
++  assert.match(page, /documentUploadAuthorized/);
++  assert.match(page, /acceptDocumentUploadConsent/);
++  assert.match(page, /This step is optional/);
++  assert.match(page, /disabled=\{!documentUploadAuthorized\}/);
++  assert.match(api, /\/patient\/consents\/document-upload/);
++  assert.match(api, /consentId/);
++  assert.match(modal, /Patient Consent and Authorization/);
++  assert.match(
++    modal,
++    /By uploading dental documents such as X-rays, dental certificates, medical certificates, or other relevant dental records, you voluntarily authorize Amethyst Dental Clinic to collect, store, access, and allow its authorized dentist to review the submitted documents for dental assessment, consultation, and treatment planning\./
++  );
++  assert.match(
++    modal,
++    /Your documents will be handled confidentially and accessed only by authorized clinic personnel for legitimate dental care and administrative purposes\./
++  );
++  assert.match(
++    modal,
++    /Uploading documents is entirely optional\. You may continue with your appointment booking without submitting supporting documents\./
++  );
++  assert.match(
++    modal,
++    /I have read and understood the above notice, and I voluntarily authorize Amethyst Dental Clinic to collect and allow its authorized dentist to review the documents I submit\./
++  );
++  assert.match(modal, /Agree and Continue/);
++  assert.match(modal, /Cancel \/ Do Not Agree/);
++  assert.match(modal, /disabled=\{busy \|\| !checked\}/);
++  assert.match(css, /\.booking-consent-modal/);
++  assert.match(css, /@media \(max-width: 520px\) \{[\s\S]*\.booking-consent-modal/);
++});
+-- 
+2.56.1.windows.1
+
