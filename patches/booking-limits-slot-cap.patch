@@ -1,0 +1,1017 @@
+From 1682f5da5328cb9e4ca99e6971a74ad02f0085bd Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Fri, 25 Dec 2026 07:42:38 -0800
+Subject: [PATCH] Limit patients to one active booking, three cancellations,
+ and two visits per time slot.
+
+---
+ .../069_appointment_booking_limits.sql        |  19 ++
+ backend/package.json                          |   5 +-
+ backend/routes/patientPortal.js               | 109 ++++++--
+ .../migrate-appointment-booking-limits.js     |  20 ++
+ backend/server.js                             |   6 +
+ backend/services/bookingLimits.js             | 112 +++++++++
+ backend/services/clinicSchedule.js            |  12 +-
+ backend/services/patientBranchBooking.js      |   8 +
+ backend/test/bookingLimits.test.js            | 236 ++++++++++++++++++
+ backend/test/clinicSchedule.test.js           |  11 +-
+ .../components/RescheduleAppointmentModal.jsx |  14 +-
+ frontend/src/index.css                        |  10 +
+ frontend/src/pages/AppointmentsPage.jsx       |  74 +++++-
+ .../pages/appointmentBookingLimits.test.js    |  34 +++
+ 14 files changed, 627 insertions(+), 43 deletions(-)
+ create mode 100644 backend/migrations/069_appointment_booking_limits.sql
+ create mode 100644 backend/scripts/migrate-appointment-booking-limits.js
+ create mode 100644 backend/services/bookingLimits.js
+ create mode 100644 backend/test/bookingLimits.test.js
+ create mode 100644 frontend/src/pages/appointmentBookingLimits.test.js
+
+diff --git a/backend/migrations/069_appointment_booking_limits.sql b/backend/migrations/069_appointment_booking_limits.sql
+new file mode 100644
+index 0000000..1a5c65d
+--- /dev/null
++++ b/backend/migrations/069_appointment_booking_limits.sql
+@@ -0,0 +1,19 @@
++ALTER TABLE patient_portal_appointments
++  ADD COLUMN IF NOT EXISTS cancelled_by_role TEXT;
++
++CREATE INDEX IF NOT EXISTS patient_portal_appointments_active_patient_idx
++  ON patient_portal_appointments (user_id)
++  WHERE LOWER(COALESCE(status, 'pending')) NOT IN ('completed', 'cancelled', 'rescheduled', 'no_show', 'not_served');
++
++CREATE INDEX IF NOT EXISTS patient_portal_appointments_patient_cancel_idx
++  ON patient_portal_appointments (user_id)
++  WHERE status = 'cancelled'
++    AND (
++      LOWER(COALESCE(cancelled_by_role, '')) = 'patient'
++      OR cancellation_reason = 'patient_cancelled'
++    );
++
++CREATE INDEX IF NOT EXISTS patient_portal_appointments_slot_capacity_idx
++  ON patient_portal_appointments (branch_id, appointment_date, appointment_time)
++  WHERE appointment_time IS NOT NULL
++    AND LOWER(COALESCE(status, 'pending')) NOT IN ('cancelled', 'no_show', 'rescheduled');
+diff --git a/backend/package.json b/backend/package.json
+index 5797865..b0f75f7 100644
+--- a/backend/package.json
++++ b/backend/package.json
+@@ -6,7 +6,7 @@
+   "scripts": {
+     "start": "node scripts/run-start.js",
+     "start:backend": "node scripts/run-start.js",
+-    "start:prod": "node scripts/migrate-queue-day-closure.js && node scripts/migrate-document-upload-consent.js && node server.js",
++    "start:prod": "node scripts/migrate-queue-day-closure.js && node scripts/migrate-document-upload-consent.js && node scripts/migrate-appointment-booking-limits.js && node server.js",
+     "test": "node --test",
+     "migrate:users": "node scripts/migrate-users.js",
+     "migrate:otp": "node scripts/migrate-otp.js",
+@@ -75,7 +75,8 @@
+     "migrate:appointment-visit-origin": "node scripts/migrate-appointment-visit-origin.js",
+     "migrate:appointment-visit-origin:rollback": "node scripts/migrate-appointment-visit-origin.js --rollback",
+     "migrate:document-upload-consent": "node scripts/migrate-document-upload-consent.js",
+-    "migrate": "npm run migrate:users && npm run migrate:otp && npm run migrate:portal && npm run migrate:password-reset && npm run migrate:staff-portal && npm run migrate:admin-portal && npm run migrate:dentist-portal && npm run migrate:document-sync && npm run migrate:admin-command-center && npm run migrate:clinical-records && npm run migrate:staff-operations && npm run migrate:patient-sms && npm run migrate:paper-gaps && npm run migrate:dental-chart && npm run migrate:dependent-eligibility && npm run migrate:admin-dashboard-updates && npm run migrate:walkin-qr && npm run migrate:queue-check-in-method && npm run migrate:appointment-services && npm run migrate:expand-clinic-services && npm run migrate:clinical-next-appointment && npm run migrate:patient-clinic-ids && npm run migrate:patient-id-year-month && npm run migrate:patient-data-sync && npm run migrate:dentist-notifications && npm run migrate:patient-notification-entities && npm run migrate:queue-wait-estimates && npm run migrate:visit-multiple-procedures && npm run migrate:clinic-schedule && npm run migrate:account-dependents && npm run migrate:patient-ai-conversations && npm run migrate:daily-queue-numbers && npm run migrate:dental-wellness && npm run migrate:ai-usage && npm run migrate:admin-backups && npm run migrate:admin-backup-offsite && npm run migrate:dental-authorizations && npm run migrate:patient-medical-documents && npm run migrate:appointment-lifecycle && npm run migrate:medical-document-types && npm run migrate:appointment-sms-reminders && npm run migrate:prescriptions && npm run migrate:clinic-branches && npm run migrate:branch-operations && npm run migrate:patient-branch-booking && npm run migrate:branch-check-in && npm run migrate:record-access && npm run migrate:prescription-branches && npm run migrate:hmo-verification && npm run migrate:queue-day-closure && npm run migrate:appointment-booking-services && npm run migrate:queue-sms-called-approaching && npm run migrate:appointment-visit-origin && npm run migrate:document-upload-consent",
++    "migrate:appointment-booking-limits": "node scripts/migrate-appointment-booking-limits.js",
++    "migrate": "npm run migrate:users && npm run migrate:otp && npm run migrate:portal && npm run migrate:password-reset && npm run migrate:staff-portal && npm run migrate:admin-portal && npm run migrate:dentist-portal && npm run migrate:document-sync && npm run migrate:admin-command-center && npm run migrate:clinical-records && npm run migrate:staff-operations && npm run migrate:patient-sms && npm run migrate:paper-gaps && npm run migrate:dental-chart && npm run migrate:dependent-eligibility && npm run migrate:admin-dashboard-updates && npm run migrate:walkin-qr && npm run migrate:queue-check-in-method && npm run migrate:appointment-services && npm run migrate:expand-clinic-services && npm run migrate:clinical-next-appointment && npm run migrate:patient-clinic-ids && npm run migrate:patient-id-year-month && npm run migrate:patient-data-sync && npm run migrate:dentist-notifications && npm run migrate:patient-notification-entities && npm run migrate:queue-wait-estimates && npm run migrate:visit-multiple-procedures && npm run migrate:clinic-schedule && npm run migrate:account-dependents && npm run migrate:patient-ai-conversations && npm run migrate:daily-queue-numbers && npm run migrate:dental-wellness && npm run migrate:ai-usage && npm run migrate:admin-backups && npm run migrate:admin-backup-offsite && npm run migrate:dental-authorizations && npm run migrate:patient-medical-documents && npm run migrate:appointment-lifecycle && npm run migrate:medical-document-types && npm run migrate:appointment-sms-reminders && npm run migrate:prescriptions && npm run migrate:clinic-branches && npm run migrate:branch-operations && npm run migrate:patient-branch-booking && npm run migrate:branch-check-in && npm run migrate:record-access && npm run migrate:prescription-branches && npm run migrate:hmo-verification && npm run migrate:queue-day-closure && npm run migrate:appointment-booking-services && npm run migrate:queue-sms-called-approaching && npm run migrate:appointment-visit-origin && npm run migrate:document-upload-consent && npm run migrate:appointment-booking-limits",
+     "backup:scheduled": "node scripts/run-scheduled-backup.js",
+     "backup:s3-mock": "node scripts/s3-compat-mock.js",
+     "seed:staff": "node scripts/seed-staff.js",
+diff --git a/backend/routes/patientPortal.js b/backend/routes/patientPortal.js
+index dc572ab..ebabfd7 100644
+--- a/backend/routes/patientPortal.js
++++ b/backend/routes/patientPortal.js
+@@ -55,6 +55,7 @@ const { loadApprovedClinicCatalog, resolveCatalog } = require("../services/appro
+ const medicalDocuments = require("../services/medicalDocuments");
+ const documentUploadConsent = require("../services/documentUploadConsent");
+ const appointmentLifecycle = require("../services/appointmentLifecycle");
++const bookingLimits = require("../services/bookingLimits");
+ const { writeAdminAudit } = require("../services/adminAudit");
+ const { recordQueueStatusEvent } = require("../services/queueStatusHistory");
+ const dashboardOps = require("../services/dashboardOps");
+@@ -511,6 +512,27 @@ function mapAppointment(appointment, queueStatus) {
+   };
+ }
+ 
++async function appointmentsWithBookingLimits(db, userId, rows) {
++  const appointments = await mapAppointmentsWithQueue(db, rows);
++  const ownerIds = [...new Set(rows.map((row) => String(row.user_id || userId)))];
++  const byOwner = new Map();
++  for (const ownerId of ownerIds) {
++    byOwner.set(ownerId, await bookingLimits.summarizeForPatient(db, ownerId));
++  }
++  const sessionLimits =
++    byOwner.get(String(userId)) || (await bookingLimits.summarizeForPatient(db, userId));
++  return {
++    appointments: appointments.map((row, index) => {
++      const ownerLimits = byOwner.get(String(rows[index]?.user_id || userId)) || sessionLimits;
++      return {
++        ...row,
++        canCancel: Boolean(row.canCancel) && ownerLimits.canCancel,
++      };
++    }),
++    bookingLimits: sessionLimits,
++  };
++}
++
+ async function mapAppointmentsWithQueue(db, rows) {
+   const appointmentIds = rows.map((row) => row.id);
+   const queueByAppointment = new Map();
+@@ -1110,9 +1132,7 @@ function createPatientPortalRouter({
+         params
+       );
+ 
+-      return res.json({
+-        appointments: await mapAppointmentsWithQueue(db, result.rows),
+-      });
++      return res.json(await appointmentsWithBookingLimits(db, userId, result.rows));
+     } catch (error) {
+       if (error?.code === "42703") {
+         try {
+@@ -1137,7 +1157,7 @@ function createPatientPortalRouter({
+              ORDER BY appointments.appointment_date DESC, appointments.appointment_time DESC NULLS LAST`,
+             params
+           );
+-          return res.json({ appointments: await mapAppointmentsWithQueue(db, fallback.rows) });
++          return res.json(await appointmentsWithBookingLimits(db, userId, fallback.rows));
+         } catch (fallbackError) {
+           console.error("Patient appointments error:", fallbackError.message);
+           return res.status(500).json({ message: "Unable to load appointments." });
+@@ -1158,7 +1178,7 @@ function createPatientPortalRouter({
+              ORDER BY appointments.appointment_date DESC, appointments.appointment_time DESC NULLS LAST`,
+             params
+           );
+-          return res.json({ appointments: await mapAppointmentsWithQueue(db, fallback.rows) });
++          return res.json(await appointmentsWithBookingLimits(db, userId, fallback.rows));
+         } catch (fallbackError) {
+           console.error("Patient appointments error:", fallbackError.message);
+           return res.status(500).json({ message: "Unable to load appointments." });
+@@ -1494,29 +1514,61 @@ function createPatientPortalRouter({
+       }
+ 
+       let result;
++      const cancelClient = await db.connect();
++      let cancelOpen = false;
+       try {
+-        result = await db.query(
+-          `UPDATE patient_portal_appointments
+-           SET status = 'cancelled',
+-               cancellation_reason = $2,
+-               cancelled_at = CURRENT_TIMESTAMP,
+-               cancelled_by = $3,
+-               updated_at = CURRENT_TIMESTAMP
+-           WHERE id = $1
+-             AND status IN ('pending', 'confirmed', 'checked_in')
+-           RETURNING *`,
+-          [current.id, reason, actorUserId]
+-        );
+-      } catch (schemaError) {
+-        if (schemaError.code !== "42703") throw schemaError;
+-        result = await db.query(
+-          `UPDATE patient_portal_appointments
+-           SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+-           WHERE id = $1
+-             AND status IN ('pending', 'confirmed', 'checked_in')
+-           RETURNING *`,
+-          [current.id]
+-        );
++        await cancelClient.query("BEGIN");
++        cancelOpen = true;
++        await bookingLimits.lockPatientBooking(cancelClient, current.user_id);
++        await bookingLimits.assertCanPatientCancel(cancelClient, current.user_id);
++        try {
++          result = await cancelClient.query(
++            `UPDATE patient_portal_appointments
++             SET status = 'cancelled',
++                 cancellation_reason = $2,
++                 cancelled_at = CURRENT_TIMESTAMP,
++                 cancelled_by = $3,
++                 cancelled_by_role = 'patient',
++                 updated_at = CURRENT_TIMESTAMP
++             WHERE id = $1
++               AND status IN ('pending', 'confirmed', 'checked_in')
++             RETURNING *`,
++            [current.id, reason, actorUserId]
++          );
++        } catch (schemaError) {
++          if (schemaError.code !== "42703") throw schemaError;
++          try {
++            result = await cancelClient.query(
++              `UPDATE patient_portal_appointments
++               SET status = 'cancelled',
++                   cancellation_reason = $2,
++                   cancelled_at = CURRENT_TIMESTAMP,
++                   cancelled_by = $3,
++                   updated_at = CURRENT_TIMESTAMP
++               WHERE id = $1
++                 AND status IN ('pending', 'confirmed', 'checked_in')
++               RETURNING *`,
++              [current.id, reason, actorUserId]
++            );
++          } catch (legacyError) {
++            if (legacyError.code !== "42703") throw legacyError;
++            result = await cancelClient.query(
++              `UPDATE patient_portal_appointments
++               SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
++               WHERE id = $1
++                 AND status IN ('pending', 'confirmed', 'checked_in')
++               RETURNING *`,
++              [current.id]
++            );
++          }
++        }
++        await cancelClient.query("COMMIT");
++        cancelOpen = false;
++      } catch (cancelError) {
++        if (cancelOpen) await cancelClient.query("ROLLBACK").catch(() => {});
++        throw cancelError;
++      } finally {
++        cancelClient.release();
+       }
+ 
+       if (result.rows.length === 0) {
+@@ -1577,6 +1629,9 @@ function createPatientPortalRouter({
+         appointment: mapAppointment(result.rows[0], "cancelled"),
+       });
+     } catch (error) {
++      if (error.status) {
++        return res.status(error.status).json({ message: error.message });
++      }
+       console.error("Cancel appointment error:", error.message);
+       return res.status(500).json({ message: "Unable to cancel the appointment." });
+     }
+diff --git a/backend/scripts/migrate-appointment-booking-limits.js b/backend/scripts/migrate-appointment-booking-limits.js
+new file mode 100644
+index 0000000..d63bd64
+--- /dev/null
++++ b/backend/scripts/migrate-appointment-booking-limits.js
+@@ -0,0 +1,20 @@
++"use strict";
++
++const db = require("../db");
++const { applyAppointmentBookingLimitsSchema } = require("../services/bookingLimits");
++
++async function migrate() {
++  const result = await applyAppointmentBookingLimitsSchema(db);
++  console.log(`Applied migrations/${result.file} (appointment booking limits).`);
++}
++
++if (require.main === module) {
++  migrate()
++    .then(() => process.exit(0))
++    .catch((error) => {
++      console.error("Appointment booking limits migration failed:", error.message);
++      process.exit(1);
++    });
++}
++
++module.exports = { migrate };
+diff --git a/backend/server.js b/backend/server.js
+index 298a304..368ba28 100644
+--- a/backend/server.js
++++ b/backend/server.js
+@@ -334,6 +334,7 @@ const {
+ const queueDayClosureJob = createQueueDayClosureJob({ db });
+ const queueSmsJob = clinicSms.createQueueSmsJob();
+ const { applyDocumentUploadConsentSchema } = require("./services/documentUploadConsent");
++const { applyAppointmentBookingLimitsSchema } = require("./services/bookingLimits");
+ 
+ app.post(
+   "/api/internal/backups/run",
+@@ -434,6 +435,11 @@ if (require.main === module) {
+       .catch((error) => {
+         console.error("Document-upload consent schema apply failed:", error.message);
+       });
++    applyAppointmentBookingLimitsSchema(db)
++      .then((result) => console.log(`Appointment booking limits schema ready (${result.file}).`))
++      .catch((error) => {
++        console.error("Appointment booking limits schema apply failed:", error.message);
++      });
+     console.log("Cleaning reminder SMS job scheduled (every 4–6 months based on last visit).");
+     console.log("Appointment reminder SMS job scheduled (24h and 10h before confirmed visits).");
+     console.log("Document sync temporary scans expire after 24 hours (server clock).");
+diff --git a/backend/services/bookingLimits.js b/backend/services/bookingLimits.js
+new file mode 100644
+index 0000000..3d18ef0
+--- /dev/null
++++ b/backend/services/bookingLimits.js
+@@ -0,0 +1,112 @@
++"use strict";
++
++const fs = require("fs");
++const path = require("path");
++
++const MIGRATION_FILE = "069_appointment_booking_limits.sql";
++const MAX_PATIENT_CANCELLATIONS = 3;
++const ACTIVE_BOOKING_MESSAGE =
++  "You already have an existing appointment. Please contact the clinic if you have any concerns.";
++const CANCEL_LIMIT_MESSAGE =
++  "You have reached the maximum number of cancellations (3). Please contact the clinic if you have any concerns.";
++const TERMINAL_STATUSES = ["completed", "cancelled", "rescheduled", "no_show", "not_served"];
++
++function bookingError(message, status = 409) {
++  const error = new Error(message);
++  error.status = status;
++  return error;
++}
++
++async function applyAppointmentBookingLimitsSchema(db) {
++  await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", MIGRATION_FILE), "utf8"));
++  return { file: MIGRATION_FILE };
++}
++
++async function lockPatientBooking(client, userId) {
++  await client.query(`SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, [
++    "patient-booking-limits",
++    String(userId || ""),
++  ]);
++}
++
++async function findActiveAppointment(client, userId) {
++  const result = await client.query(
++    `SELECT id, status, appointment_date, appointment_time
++     FROM patient_portal_appointments
++     WHERE user_id = $1
++       AND LOWER(COALESCE(status, 'pending')) <> ALL($2::text[])
++     ORDER BY appointment_date DESC, id DESC
++     LIMIT 1`,
++    [String(userId), TERMINAL_STATUSES]
++  );
++  return result.rows[0] || null;
++}
++
++async function countPatientCancellations(client, userId) {
++  try {
++    const result = await client.query(
++      `SELECT COUNT(*)::int AS count
++       FROM patient_portal_appointments
++       WHERE user_id = $1
++         AND status = 'cancelled'
++         AND (
++           LOWER(COALESCE(cancelled_by_role, '')) = 'patient'
++           OR cancellation_reason = 'patient_cancelled'
++         )`,
++      [String(userId)]
++    );
++    return Number(result.rows[0]?.count) || 0;
++  } catch (error) {
++    if (error?.code !== "42703") throw error;
++    const fallback = await client.query(
++      `SELECT COUNT(*)::int AS count
++       FROM patient_portal_appointments
++       WHERE user_id = $1
++         AND status = 'cancelled'
++         AND cancelled_by IS NOT NULL
++         AND cancelled_by::text = $1::text`,
++      [String(userId)]
++    );
++    return Number(fallback.rows[0]?.count) || 0;
++  }
++}
++
++async function summarizeForPatient(db, userId) {
++  const cancellationCount = await countPatientCancellations(db, userId);
++  const active = await findActiveAppointment(db, userId);
++  const canCancel = cancellationCount < MAX_PATIENT_CANCELLATIONS;
++  return {
++    canBook: !active,
++    bookBlockedMessage: active ? ACTIVE_BOOKING_MESSAGE : null,
++    activeAppointmentId: active?.id || null,
++    patientCancellationCount: cancellationCount,
++    patientCancellationLimit: MAX_PATIENT_CANCELLATIONS,
++    canCancel,
++    cancelBlockedMessage: canCancel ? null : CANCEL_LIMIT_MESSAGE,
++  };
++}
++
++async function assertCanBook(client, userId) {
++  const active = await findActiveAppointment(client, userId);
++  if (active) throw bookingError(ACTIVE_BOOKING_MESSAGE, 409);
++}
++
++async function assertCanPatientCancel(client, userId) {
++  const count = await countPatientCancellations(client, userId);
++  if (count >= MAX_PATIENT_CANCELLATIONS) throw bookingError(CANCEL_LIMIT_MESSAGE, 409);
++}
++
++module.exports = {
++  MIGRATION_FILE,
++  MAX_PATIENT_CANCELLATIONS,
++  ACTIVE_BOOKING_MESSAGE,
++  CANCEL_LIMIT_MESSAGE,
++  TERMINAL_STATUSES,
++  applyAppointmentBookingLimitsSchema,
++  lockPatientBooking,
++  findActiveAppointment,
++  countPatientCancellations,
++  summarizeForPatient,
++  assertCanBook,
++  assertCanPatientCancel,
++};
+diff --git a/backend/services/clinicSchedule.js b/backend/services/clinicSchedule.js
+index d2b6b80..a6b2c45 100644
+--- a/backend/services/clinicSchedule.js
++++ b/backend/services/clinicSchedule.js
+@@ -9,6 +9,7 @@ const DEFAULTS = {
+   holidayClose: "16:00",
+   slotMinutes: 30,
+ };
++const SLOT_CAPACITY = 2;
+ 
+ async function queryMaybeMissingColumn(db, sql, params) {
+   let savepoint = false;
+@@ -565,7 +566,8 @@ function buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount = 0,
+   const capacity = assessCapacity(hours, defaults, savedSlots, bookedTimes, dateOnlyCount);
+   const needed = slotsNeededForDuration(durationMinutes, defaults.slotMinutes);
+   return times.map((time) => {
+-    const booked = Number(bookedTimes.get(time) || 0) > 0;
++    const bookedCount = Number(bookedTimes.get(time) || 0) || 0;
++    const booked = bookedCount >= SLOT_CAPACITY;
+     const saved = savedSlots.get(time);
+     let status = "available";
+     if (booked) status = "booked";
+@@ -577,15 +579,18 @@ function buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount = 0,
+       (block &&
+         block.every((slotTime) => {
+           if (slotTime === time) return status === "available";
+-          const later = Number(bookedTimes.get(slotTime) || 0) > 0;
++          const laterFull = Number(bookedTimes.get(slotTime) || 0) >= SLOT_CAPACITY;
+           const laterSaved = savedSlots.get(slotTime);
+-          return !later && laterSaved !== "unavailable";
++          return !laterFull && laterSaved !== "unavailable";
+         }));
+     return {
+       time,
+       period: slotPeriod(time),
+       status,
+       booked,
++      bookedCount,
++      capacity: SLOT_CAPACITY,
++      remaining: Math.max(0, SLOT_CAPACITY - bookedCount),
+       slotsNeeded: needed,
+       bookable: status === "available" && Boolean(consecutiveOpen),
+     };
+@@ -658,6 +663,7 @@ async function summarizeOperatingHours(db, now = new Date()) {
+ 
+ module.exports = {
+   DEFAULTS,
++  SLOT_CAPACITY,
+   isIsoDate,
+   normalizeTime,
+   weekdayIndex,
+diff --git a/backend/services/patientBranchBooking.js b/backend/services/patientBranchBooking.js
+index f486e1d..fe8553a 100644
+--- a/backend/services/patientBranchBooking.js
++++ b/backend/services/patientBranchBooking.js
+@@ -4,6 +4,7 @@ const fs = require("fs");
+ const path = require("path");
+ const clinicSchedule = require("./clinicSchedule");
+ const appointmentBookingServices = require("./appointmentBookingServices");
++const bookingLimits = require("./bookingLimits");
+ 
+ const NO_BRANCHES_MESSAGE =
+   "No clinic branches are currently available for appointment booking. Please contact the clinic.";
+@@ -141,6 +142,7 @@ async function availabilityForBranch(db, { date, branchId, durationMinutes = 0 }
+     dateOnlyBookable: clinicSchedule.isDateOnlyBookable(hours, defaults, savedSlots, bookedTimes, dateOnlyCount),
+     capacity: capacity.capacity,
+     remaining: capacity.remaining,
++    slotCapacity: clinicSchedule.SLOT_CAPACITY,
+   };
+ }
+ 
+@@ -319,6 +321,10 @@ async function assertPlaceAvailable(client, { branchId, date, time, ignoreAppoin
+     throw bookingError("The clinic is closed on that date. Please choose another day.", 409);
+   }
+   if (time) {
++    const occupied = clinicSchedule.occupySlotTimes(time, durationMinutes, defaults.slotMinutes);
++    if (occupied.some((slotTime) => Number(bookedTimes.get(slotTime) || 0) >= clinicSchedule.SLOT_CAPACITY)) {
++      throw bookingError("That time slot is fully booked. Please choose another available slot.", 409);
++    }
+     if (!clinicSchedule.isSlotBookable(hours, defaults, savedSlots, bookedTimes, time, dateOnlyCount, durationMinutes)) {
+       throw bookingError("That time is outside clinic hours or is not available. Please choose another slot.", 409);
+     }
+@@ -530,6 +536,8 @@ async function createBooking(db, input) {
+     await client.query("BEGIN");
+     open = true;
+     const branchId = resolved.branch?.id || null;
++    await bookingLimits.lockPatientBooking(client, input.userId);
++    await bookingLimits.assertCanBook(client, input.userId);
+     await lockBookingDay(client, branchId, input.appointmentDate);
+     await assertPlaceAvailable(client, {
+       branchId,
+diff --git a/backend/test/bookingLimits.test.js b/backend/test/bookingLimits.test.js
+new file mode 100644
+index 0000000..7a1af8c
+--- /dev/null
++++ b/backend/test/bookingLimits.test.js
+@@ -0,0 +1,236 @@
++"use strict";
++
++const assert = require("node:assert/strict");
++const fs = require("node:fs");
++const http = require("node:http");
++const path = require("node:path");
++const test = require("node:test");
++const dotenv = require("dotenv");
++const express = require("express");
++const jwt = require("jsonwebtoken");
++const { Pool } = require("pg");
++const clinicSchedule = require("../services/clinicSchedule");
++const bookingLimits = require("../services/bookingLimits");
++
++dotenv.config({ path: path.join(__dirname, "..", ".env") });
++
++const dbName = `ds_book_lim_${process.pid}_${Date.now().toString(36)}`;
++const adminPool = new Pool({
++  user: process.env.DB_USER,
++  host: process.env.DB_HOST || "localhost",
++  database: "postgres",
++  password: process.env.DB_PASSWORD,
++  port: Number(process.env.DB_PORT || 5432),
++});
++process.env.DB_NAME = dbName;
++
++function futureMonday() {
++  const date = new Date(Date.UTC(2099, 5, 7));
++  while (date.getUTCDay() !== 1) date.setUTCDate(date.getUTCDate() + 1);
++  return date.toISOString().slice(0, 10);
++}
++
++test("one booking still leaves a time slot bookable; two fill it", () => {
++  const hours = { closed: false, open: "09:00", close: "10:00" };
++  const defaults = { slotMinutes: 30 };
++  const one = clinicSchedule.buildSlots(hours, defaults, new Map(), new Map([["09:00", 1]]));
++  assert.equal(one.find((slot) => slot.time === "09:00").bookable, true);
++  const two = clinicSchedule.buildSlots(hours, defaults, new Map(), new Map([["09:00", 2]]));
++  assert.equal(two.find((slot) => slot.time === "09:00").bookable, false);
++  assert.equal(two.find((slot) => slot.time === "09:00").status, "booked");
++});
++
++test("patient booking limits: one active visit, three cancellations, slot capacity 2", async (t) => {
++  await adminPool.query(`CREATE DATABASE ${dbName}`);
++  const db = require("../db");
++  db.on("error", () => {});
++  const { resolveAppSecrets } = require("../lib/securityConfig");
++  const { applyClinicBranchSchema } = require("../services/clinicBranches");
++  const { applyBranchOperationSchema } = require("../services/branchAccess");
++  const patientBranchBooking = require("../services/patientBranchBooking");
++  const { createPatientPortalRouter } = require("../routes/patientPortal");
++  const { authenticateToken } = require("../middleware/authMiddleware");
++
++  let server;
++  t.after(async () => {
++    if (server) await new Promise((resolve) => server.close(resolve));
++    if (db) await db.end();
++    await adminPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`).catch(() => {});
++    await adminPool.end();
++  });
++
++  await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", "000_create_users.sql"), "utf8"));
++  await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", "002_create_patient_portal.sql"), "utf8"));
++  await db.query(`
++    CREATE TABLE IF NOT EXISTS admin_portal_settings (setting_key TEXT PRIMARY KEY, setting_value JSONB);
++    ALTER TABLE users ADD COLUMN IF NOT EXISTS is_archived BOOLEAN DEFAULT FALSE;
++    ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ;
++    CREATE TABLE IF NOT EXISTS admin_portal_dentist_profiles (
++      user_id TEXT PRIMARY KEY,
++      specialization TEXT,
++      schedule_notes TEXT,
++      catalog_dentist_id TEXT
++    );
++    CREATE TABLE IF NOT EXISTS clinic_patient_treatments (
++      id BIGSERIAL PRIMARY KEY,
++      clinical_record_id BIGINT,
++      treatment TEXT
++    );
++    CREATE TABLE IF NOT EXISTS clinic_daily_queue_counters (
++      clinic_date DATE NOT NULL,
++      prefix TEXT NOT NULL,
++      last_sequence INTEGER NOT NULL,
++      PRIMARY KEY (clinic_date, prefix)
++    );
++  `);
++  await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", "031_clinic_schedule.sql"), "utf8"));
++  await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", "042_appointment_lifecycle.sql"), "utf8"));
++  await applyClinicBranchSchema(db);
++  await applyBranchOperationSchema(db);
++  await patientBranchBooking.applyPatientBranchBookingSchema(db);
++  await bookingLimits.applyAppointmentBookingLimitsSchema(db);
++
++  const main = await db.query(`SELECT id FROM clinic_branches WHERE is_main`);
++  const branchId = main.rows[0].id;
++  const day = futureMonday();
++  await db.query(
++    `INSERT INTO clinic_schedule_days (branch_id, schedule_date, mode, open_time, close_time)
++     VALUES ($1, $2::date, 'custom', '09:00', '10:00')
++     ON CONFLICT (branch_id, schedule_date) DO UPDATE SET mode = 'custom', open_time = '09:00', close_time = '10:00'`,
++    [branchId, day]
++  );
++
++  async function addUser(role, email, phone, first) {
++    const result = await db.query(
++      `INSERT INTO users (first_name, last_name, email, phone, password_hash, role, is_verified, status)
++       VALUES ($1, 'Limits', $2, $3, 'synthetic-hash', $4, TRUE, 'Active')
++       RETURNING id`,
++      [first, email, phone, role]
++    );
++    return result.rows[0].id;
++  }
++  const patientId = await addUser("patient", "lim.pat@example.test", "09170004001", "Lia");
++  const otherA = await addUser("patient", "lim.a@example.test", "09170004002", "Ara");
++  const otherB = await addUser("patient", "lim.b@example.test", "09170004003", "Ben");
++  const otherC = await addUser("patient", "lim.c@example.test", "09170004004", "Cam");
++  const dentistA = await addUser("dentist", "lim.d1@example.test", "09170004005", "Dana");
++  const dentistB = await addUser("dentist", "lim.d2@example.test", "09170004006", "Drew");
++  await db.query(
++    `INSERT INTO admin_portal_dentist_profiles (user_id, catalog_dentist_id) VALUES ($1, 'dr-dana-lim'), ($2, 'dr-drew-lim')`,
++    [String(dentistA), String(dentistB)]
++  );
++  await db.query(
++    `INSERT INTO clinic_branch_assignments (user_id, branch_id) VALUES ($1, $3), ($2, $3)`,
++    [dentistA, dentistB, branchId]
++  );
++
++  const app = express();
++  app.use(express.json());
++  app.use(
++    "/api/patient",
++    createPatientPortalRouter({
++      db,
++      authenticateToken,
++      notifyStaff: async () => {},
++      notifyAdmin: async () => {},
++      notifyDentist: async () => {},
++    })
++  );
++  server = http.createServer(app);
++  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
++  const base = `http://127.0.0.1:${server.address().port}`;
++  const { jwtSecret } = resolveAppSecrets(process.env);
++  const tokenFor = (id) => jwt.sign({ id: String(id), role: "patient" }, jwtSecret, { expiresIn: "1h" });
++  async function request(method, urlPath, { token, body } = {}) {
++    const response = await fetch(`${base}${urlPath}`, {
++      method,
++      headers: {
++        "content-type": "application/json",
++        ...(token ? { authorization: `Bearer ${token}` } : {}),
++      },
++      body: body ? JSON.stringify(body) : undefined,
++    });
++    const text = await response.text();
++    return { status: response.status, body: text ? JSON.parse(text) : {} };
++  }
++
++  const patientToken = tokenFor(patientId);
++  async function book(token, time) {
++    return request("POST", "/api/patient/appointments", {
++      token,
++      body: {
++        serviceId: "cleaning",
++        appointmentDate: day,
++        appointmentTime: time,
++        coverageType: "self_pay",
++        branchId,
++      },
++    });
++  }
++
++  const first = await book(patientToken, "09:00");
++  assert.equal(first.status, 201, JSON.stringify(first.body));
++  const second = await book(patientToken, "09:30");
++  assert.equal(second.status, 409, JSON.stringify(second.body));
++  assert.equal(second.body.message, bookingLimits.ACTIVE_BOOKING_MESSAGE);
++  const listed = await request("GET", "/api/patient/appointments", { token: patientToken });
++  assert.equal(listed.body.bookingLimits.canBook, false);
++  assert.equal(listed.body.bookingLimits.bookBlockedMessage, bookingLimits.ACTIVE_BOOKING_MESSAGE);
++
++  for (let index = 0; index < 3; index += 1) {
++    const open = await request("GET", "/api/patient/appointments", { token: patientToken });
++    const active = (open.body.appointments || []).find((row) => row.status === "pending" || row.status === "confirmed");
++    assert.ok(active, `expected an active appointment before cancel ${index + 1}`);
++    const cancelled = await request("PATCH", `/api/patient/appointments/${active.id}/cancel`, {
++      token: patientToken,
++      body: { reason: "patient_cancelled" },
++    });
++    assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
++    if (index < 2) {
++      const again = await book(patientToken, index === 0 ? "09:30" : "09:00");
++      assert.equal(again.status, 201, JSON.stringify(again.body));
++    }
++  }
++  const afterThree = await request("GET", "/api/patient/appointments", { token: patientToken });
++  assert.equal(afterThree.body.bookingLimits.patientCancellationCount, 3);
++  assert.equal(afterThree.body.bookingLimits.canCancel, false);
++  const leftover = (afterThree.body.appointments || []).find((row) =>
++    ["pending", "confirmed"].includes(String(row.status))
++  );
++  if (leftover) {
++    const blockedCancel = await request("PATCH", `/api/patient/appointments/${leftover.id}/cancel`, {
++      token: patientToken,
++      body: { reason: "patient_cancelled" },
++    });
++    assert.equal(blockedCancel.status, 409, JSON.stringify(blockedCancel.body));
++    assert.equal(blockedCancel.body.message, bookingLimits.CANCEL_LIMIT_MESSAGE);
++  } else {
++    const extra = await book(patientToken, "09:30");
++    assert.equal(extra.status, 201, JSON.stringify(extra.body));
++    const blockedCancel = await request("PATCH", `/api/patient/appointments/${extra.body.appointment.id}/cancel`, {
++      token: patientToken,
++      body: { reason: "patient_cancelled" },
++    });
++    assert.equal(blockedCancel.status, 409, JSON.stringify(blockedCancel.body));
++    assert.equal(blockedCancel.body.message, bookingLimits.CANCEL_LIMIT_MESSAGE);
++  }
++
++  await db.query(`DELETE FROM patient_portal_appointments WHERE appointment_date = $1::date`, [day]);
++  const slotA = await book(tokenFor(otherA), "09:00");
++  const slotB = await book(tokenFor(otherB), "09:00");
++  const slotC = await book(tokenFor(otherC), "09:00");
++  const slotStatuses = [slotA.status, slotB.status, slotC.status].sort();
++  assert.deepEqual(slotStatuses, [201, 201, 409], JSON.stringify([slotA.body, slotB.body, slotC.body]));
++  const full = [slotA, slotB, slotC].find((row) => row.status === 409);
++  assert.match(String(full.body.message || ""), /fully booked/i);
++  const availability = await request(
++    "GET",
++    `/api/patient/availability?date=${day}&branchId=${branchId}`,
++    { token: tokenFor(otherC) }
++  );
++  assert.equal(availability.status, 200);
++  const nine = (availability.body.slots || []).find((slot) => slot.time === "09:00");
++  assert.equal(nine.bookable, false);
++  assert.equal(nine.bookedCount, 2);
++  assert.equal(availability.body.slotCapacity, 2);
++});
+diff --git a/backend/test/clinicSchedule.test.js b/backend/test/clinicSchedule.test.js
+index 40a2c6a..39c1ebc 100644
+--- a/backend/test/clinicSchedule.test.js
++++ b/backend/test/clinicSchedule.test.js
+@@ -57,9 +57,18 @@ test("slots are generated inside operating hours and skip booked or unavailable
+     new Map([["12:00", "unavailable"]]),
+     new Map([["11:00", 1]])
+   );
+-  assert.equal(slots.find((slot) => slot.time === "11:00").status, "booked");
++  assert.equal(slots.find((slot) => slot.time === "11:00").bookable, true);
++  assert.equal(slots.find((slot) => slot.time === "11:00").bookedCount, 1);
+   assert.equal(slots.find((slot) => slot.time === "12:00").status, "unavailable");
+   assert.equal(slots.find((slot) => slot.time === "11:30").bookable, true);
++  const full = clinicSchedule.buildSlots(
++    hours,
++    clinicSchedule.DEFAULTS,
++    new Map(),
++    new Map([["11:00", clinicSchedule.SLOT_CAPACITY]])
++  );
++  assert.equal(full.find((slot) => slot.time === "11:00").bookable, false);
++  assert.equal(full.find((slot) => slot.time === "11:00").status, "booked");
+   assert.equal(clinicSchedule.isSlotBookable(hours, clinicSchedule.DEFAULTS, new Map(), new Map(), "16:00"), false);
+   assert.equal(
+     clinicSchedule.isSlotBookable({ ...hours, closed: true }, clinicSchedule.DEFAULTS, new Map(), new Map(), "11:00"),
+diff --git a/frontend/src/components/RescheduleAppointmentModal.jsx b/frontend/src/components/RescheduleAppointmentModal.jsx
+index 9d65fff..e104fcf 100644
+--- a/frontend/src/components/RescheduleAppointmentModal.jsx
++++ b/frontend/src/components/RescheduleAppointmentModal.jsx
+@@ -63,7 +63,7 @@ export function RescheduleAppointmentModal({ appointment, busy, error, onClose,
+   }, [error, date, selectedTime]);
+ 
+   if (!appointment) return null;
+-  const slots = (availability?.slots || []).filter((slot) => slot.bookable && slot.period === period);
++  const slots = (availability?.slots || []).filter((slot) => slot.period === period);
+ 
+   return (
+     <div className="staff-modal-backdrop reschedule-modal-backdrop" role="presentation">
+@@ -103,7 +103,7 @@ export function RescheduleAppointmentModal({ appointment, busy, error, onClose,
+         ) : null}
+         <div className="time-filter-row">
+           {PERIOD_ORDER.filter((item) =>
+-            (availability?.slots || []).some((slot) => slot.bookable && slot.period === item)
++            (availability?.slots || []).some((slot) => slot.period === item)
+           ).map((item) => (
+             <button
+               type="button"
+@@ -121,8 +121,14 @@ export function RescheduleAppointmentModal({ appointment, busy, error, onClose,
+               type="button"
+               key={slot.time}
+               data-slot-time={slot.time}
+-              className={`time-slot ${time === slot.time ? "is-selected" : ""}`}
+-              onClick={() => setTime(slot.time)}
++              className={`time-slot ${time === slot.time ? "is-selected" : ""} ${!slot.bookable ? "is-full" : ""}`}
++              disabled={!slot.bookable || busy}
++              aria-disabled={!slot.bookable}
++              title={!slot.bookable ? "This time slot is fully booked" : undefined}
++              onClick={() => {
++                if (!slot.bookable) return;
++                setTime(slot.time);
++              }}
+             >
+               <Clock3 size={15} /> {displayTime(slot.time)}
+             </button>
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 9f1b9ac..1f9dc07 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -3225,6 +3225,16 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+   box-shadow: 0 0 0 2px rgba(152, 100, 215, 0.16);
+ }
+ 
++.time-slot.is-full,
++.time-slot:disabled {
++  color: var(--muted);
++  background: var(--surface-muted, #efeaf6);
++  border-color: var(--border);
++  opacity: 0.55;
++  cursor: not-allowed;
++  box-shadow: none;
++}
++
+ .coverage-options {
+   display: grid;
+   gap: 0.6rem;
+diff --git a/frontend/src/pages/AppointmentsPage.jsx b/frontend/src/pages/AppointmentsPage.jsx
+index 8fd0957..f5784d5 100644
+--- a/frontend/src/pages/AppointmentsPage.jsx
++++ b/frontend/src/pages/AppointmentsPage.jsx
+@@ -503,6 +503,7 @@ export function AppointmentsPage() {
+   const [bookingStep, setBookingStep] = useState(1);
+   const [detailsDismissed, setDetailsDismissed] = useState(false);
+   const [bookingNotice, setBookingNotice] = useState("");
++  const [bookingLimits, setBookingLimits] = useState(null);
+   const [savedProfileHmo, setSavedProfileHmo] = useState(null);
+   const [catalogError, setCatalogError] = useState("");
+   const [catalogLoading, setCatalogLoading] = useState(false);
+@@ -521,6 +522,7 @@ export function AppointmentsPage() {
+         api.getProfile().catch(() => ({ profile: null })),
+       ]);
+       setAppointments(appointmentResponse.appointments || []);
++      setBookingLimits(appointmentResponse.bookingLimits || null);
+       setDependents(
+         (dependentsResponse.dependents || dependentsResponse.items || []).filter(
+           (dependent) =>
+@@ -690,9 +692,9 @@ export function AppointmentsPage() {
+     0
+   );
+   const bookableSlots = (availability?.slots || []).filter((slot) => slot.bookable);
+-  const periodSlots = bookableSlots.filter((slot) => slot.period === timePeriod);
++  const periodSlots = (availability?.slots || []).filter((slot) => slot.period === timePeriod);
+   const schedulePeriods = PERIOD_ORDER.filter((period) =>
+-    bookableSlots.some((slot) => slot.period === period)
++    (availability?.slots || []).some((slot) => slot.period === period)
+   );
+   const canReviewSchedule = Boolean(
+     form.appointmentDate &&
+@@ -987,6 +989,13 @@ export function AppointmentsPage() {
+   async function confirmAppointment(event) {
+     event.preventDefault();
+     if (!visitSummaryOpen || isBusy) return;
++    if (bookingLimits && bookingLimits.canBook === false) {
++      setError(
++        bookingLimits.bookBlockedMessage ||
++          "You already have an existing appointment. Please contact the clinic if you have any concerns."
++      );
++      return;
++    }
+     setError("");
+     setSuccess("");
+     setIsBusy(true);
+@@ -1059,6 +1068,14 @@ export function AppointmentsPage() {
+ 
+   async function confirmCancelAppointment() {
+     if (!cancelTarget || cancelBusy) return;
++    if (bookingLimits && bookingLimits.canCancel === false) {
++      setError(
++        bookingLimits.cancelBlockedMessage ||
++          "You have reached the maximum number of cancellations (3). Please contact the clinic if you have any concerns."
++      );
++      setCancelTarget(null);
++      return;
++    }
+     setError("");
+     setCancelBusy(true);
+     try {
+@@ -1167,7 +1184,18 @@ export function AppointmentsPage() {
+                 <button
+                   type="button"
+                   className="button button--secondary button--compact"
+-                  onClick={() => setCancelTarget(appointment)}
++                  disabled={bookingLimits?.canCancel === false}
++                  title={bookingLimits?.cancelBlockedMessage || undefined}
++                  onClick={() => {
++                    if (bookingLimits?.canCancel === false) {
++                      setError(
++                        bookingLimits.cancelBlockedMessage ||
++                          "You have reached the maximum number of cancellations (3). Please contact the clinic if you have any concerns."
++                      );
++                      return;
++                    }
++                    setCancelTarget(appointment);
++                  }}
+                 >
+                   <X size={15} /> Cancel
+                 </button>
+@@ -1218,7 +1246,17 @@ export function AppointmentsPage() {
+               <button
+                 type="button"
+                 className="button button--primary appointments-book-cta"
+-                onClick={() => navigate("/appointments/book")}
++                disabled={bookingLimits?.canBook === false}
++                onClick={() => {
++                  if (bookingLimits?.canBook === false) {
++                    setError(
++                      bookingLimits.bookBlockedMessage ||
++                        "You already have an existing appointment. Please contact the clinic if you have any concerns."
++                    );
++                    return;
++                  }
++                  navigate("/appointments/book");
++                }}
+               >
+                 <CalendarDays size={16} aria-hidden="true" />
+                 Book Appointment
+@@ -1227,6 +1265,16 @@ export function AppointmentsPage() {
+           }
+         />
+ 
++        {bookingLimits?.bookBlockedMessage ? (
++          <p className="inline-alert inline-alert--error" role="alert">
++            {bookingLimits.bookBlockedMessage}
++          </p>
++        ) : null}
++        {bookingLimits?.cancelBlockedMessage ? (
++          <p className="inline-alert inline-alert--error" role="alert">
++            {bookingLimits.cancelBlockedMessage}
++          </p>
++        ) : null}
+         {error ? <p className="inline-alert inline-alert--error">{error}</p> : null}
+         {success ? (
+           <p className="inline-alert inline-alert--success">
+@@ -1358,6 +1406,11 @@ export function AppointmentsPage() {
+         })}
+       </div>
+ 
++      {bookingLimits?.bookBlockedMessage ? (
++        <p className="inline-alert inline-alert--error" role="alert">
++          {bookingLimits.bookBlockedMessage}
++        </p>
++      ) : null}
+       {error ? (
+         <p ref={errorAlertRef} className="inline-alert inline-alert--error" role="alert">
+           {error}
+@@ -1690,9 +1743,18 @@ export function AppointmentsPage() {
+                       <button
+                         type="button"
+                         key={slot.time}
+-                        className={`time-slot ${form.appointmentTime === slot.time ? "is-selected" : ""}`}
++                        data-slot-time={slot.time}
++                        className={`time-slot ${form.appointmentTime === slot.time ? "is-selected" : ""} ${
++                          !slot.bookable ? "is-full" : ""
++                        }`}
+                         aria-pressed={form.appointmentTime === slot.time}
+-                        onClick={() => setForm((current) => ({ ...current, appointmentTime: slot.time }))}
++                        disabled={!slot.bookable}
++                        aria-disabled={!slot.bookable}
++                        title={!slot.bookable ? "This time slot is fully booked" : undefined}
++                        onClick={() => {
++                          if (!slot.bookable) return;
++                          setForm((current) => ({ ...current, appointmentTime: slot.time }));
++                        }}
+                       >
+                         <Clock3 size={15} /> {displayTime(slot.time)}
+                       </button>
+diff --git a/frontend/src/pages/appointmentBookingLimits.test.js b/frontend/src/pages/appointmentBookingLimits.test.js
+new file mode 100644
+index 0000000..820f294
+--- /dev/null
++++ b/frontend/src/pages/appointmentBookingLimits.test.js
+@@ -0,0 +1,34 @@
++import assert from "node:assert/strict";
++import fs from "node:fs";
++import path from "node:path";
++import test from "node:test";
++import { fileURLToPath } from "node:url";
++
++const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
++const page = fs.readFileSync(path.join(root, "pages", "AppointmentsPage.jsx"), "utf8");
++const reschedule = fs.readFileSync(path.join(root, "components", "RescheduleAppointmentModal.jsx"), "utf8");
++const css = fs.readFileSync(path.join(root, "index.css"), "utf8");
++const limits = fs.readFileSync(
++  path.join(root, "..", "..", "backend", "services", "bookingLimits.js"),
++  "utf8"
++);
++
++test("booking UI blocks a second active visit, a fourth cancel, and a full time slot", () => {
++  assert.match(
++    limits,
++    /You already have an existing appointment\. Please contact the clinic if you have any concerns\./
++  );
++  assert.match(
++    limits,
++    /You have reached the maximum number of cancellations \(3\)\. Please contact the clinic if you have any concerns\./
++  );
++  assert.match(page, /bookingLimits/);
++  assert.match(page, /canBook === false/);
++  assert.match(page, /canCancel === false/);
++  assert.match(page, /time-slot[\s\S]*is-full/);
++  assert.match(page, /disabled=\{!slot\.bookable\}/);
++  assert.match(reschedule, /is-full/);
++  assert.match(reschedule, /disabled=\{!slot\.bookable \|\| busy\}/);
++  assert.match(css, /\.time-slot\.is-full/);
++  assert.match(css, /cursor: not-allowed/);
++});
+-- 
+2.56.1.windows.1
+
