@@ -1,0 +1,1988 @@
+From 05aaf081be990a8e43da0e80f74bc4903f760eef Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Fri, 25 Dec 2026 08:32:24 -0800
+Subject: [PATCH] Unify Patient Records X-rays into Dental Documents with
+ 5-year review.
+
+Staff and dentists can list, download, and upload booking plus clinic files. Existing X-rays stay visible. Retention is review-only after 5 years with no auto-delete. Migration 070 is idempotent and runs on production boot.
+---
+ .../070_dental_document_retention.sql         |  32 ++
+ backend/package.json                          |   5 +-
+ backend/routes/clinicalDocumentRoutes.js      | 319 +++++++++++++
+ backend/routes/dentistPortal.js               |  25 +
+ backend/routes/staffPortal.js                 |  23 +-
+ .../migrate-dental-document-retention.js      |  20 +
+ backend/services/clinicalDocuments.js         | 292 ++++++++++++
+ backend/test/branchPatientRecords.test.js     |  55 +++
+ backend/test/clinicalDocuments.test.js        | 437 ++++++++++++++++++
+ frontend/src/api.js                           |  44 ++
+ frontend/src/pages/DentistRecordsPage.jsx     | 410 ++++++++--------
+ .../src/pages/branchPatientRecords.test.js    |  11 +-
+ 12 files changed, 1469 insertions(+), 204 deletions(-)
+ create mode 100644 backend/migrations/070_dental_document_retention.sql
+ create mode 100644 backend/routes/clinicalDocumentRoutes.js
+ create mode 100644 backend/scripts/migrate-dental-document-retention.js
+ create mode 100644 backend/services/clinicalDocuments.js
+ create mode 100644 backend/test/clinicalDocuments.test.js
+
+diff --git a/backend/migrations/070_dental_document_retention.sql b/backend/migrations/070_dental_document_retention.sql
+new file mode 100644
+index 0000000..888ff06
+--- /dev/null
++++ b/backend/migrations/070_dental_document_retention.sql
+@@ -0,0 +1,32 @@
++ALTER TABLE patient_portal_documents
++  ADD COLUMN IF NOT EXISTS uploaded_by_role TEXT,
++  ADD COLUMN IF NOT EXISTS uploaded_by TEXT,
++  ADD COLUMN IF NOT EXISTS retention_review_at TIMESTAMPTZ,
++  ADD COLUMN IF NOT EXISTS retention_status TEXT,
++  ADD COLUMN IF NOT EXISTS notes TEXT,
++  ADD COLUMN IF NOT EXISTS retained_at TIMESTAMPTZ,
++  ADD COLUMN IF NOT EXISTS retained_by TEXT,
++  ADD COLUMN IF NOT EXISTS retained_by_name TEXT;
++
++UPDATE patient_portal_documents
++SET retention_review_at = COALESCE(created_at, CURRENT_TIMESTAMP) + INTERVAL '5 years'
++WHERE retention_review_at IS NULL;
++
++UPDATE patient_portal_documents
++SET retention_status = 'active'
++WHERE retention_status IS NULL OR BTRIM(retention_status) = '';
++
++UPDATE patient_portal_documents
++SET retention_status = 'pending_review'
++WHERE LOWER(COALESCE(retention_status, 'active')) = 'active'
++  AND retention_review_at IS NOT NULL
++  AND retention_review_at <= CURRENT_TIMESTAMP;
++
++UPDATE patient_portal_documents
++SET uploaded_by_role = 'patient'
++WHERE uploaded_by_role IS NULL
++  AND document_type = 'medical_document';
++
++UPDATE patient_portal_documents
++SET uploaded_by_role = 'clinic'
++WHERE uploaded_by_role IS NULL;
+diff --git a/backend/package.json b/backend/package.json
+index b0f75f7..ecb6262 100644
+--- a/backend/package.json
++++ b/backend/package.json
+@@ -6,7 +6,7 @@
+   "scripts": {
+     "start": "node scripts/run-start.js",
+     "start:backend": "node scripts/run-start.js",
+-    "start:prod": "node scripts/migrate-queue-day-closure.js && node scripts/migrate-document-upload-consent.js && node scripts/migrate-appointment-booking-limits.js && node server.js",
++    "start:prod": "node scripts/migrate-queue-day-closure.js && node scripts/migrate-document-upload-consent.js && node scripts/migrate-appointment-booking-limits.js && node scripts/migrate-dental-document-retention.js && node server.js",
+     "test": "node --test",
+     "migrate:users": "node scripts/migrate-users.js",
+     "migrate:otp": "node scripts/migrate-otp.js",
+@@ -76,7 +76,8 @@
+     "migrate:appointment-visit-origin:rollback": "node scripts/migrate-appointment-visit-origin.js --rollback",
+     "migrate:document-upload-consent": "node scripts/migrate-document-upload-consent.js",
+     "migrate:appointment-booking-limits": "node scripts/migrate-appointment-booking-limits.js",
+-    "migrate": "npm run migrate:users && npm run migrate:otp && npm run migrate:portal && npm run migrate:password-reset && npm run migrate:staff-portal && npm run migrate:admin-portal && npm run migrate:dentist-portal && npm run migrate:document-sync && npm run migrate:admin-command-center && npm run migrate:clinical-records && npm run migrate:staff-operations && npm run migrate:patient-sms && npm run migrate:paper-gaps && npm run migrate:dental-chart && npm run migrate:dependent-eligibility && npm run migrate:admin-dashboard-updates && npm run migrate:walkin-qr && npm run migrate:queue-check-in-method && npm run migrate:appointment-services && npm run migrate:expand-clinic-services && npm run migrate:clinical-next-appointment && npm run migrate:patient-clinic-ids && npm run migrate:patient-id-year-month && npm run migrate:patient-data-sync && npm run migrate:dentist-notifications && npm run migrate:patient-notification-entities && npm run migrate:queue-wait-estimates && npm run migrate:visit-multiple-procedures && npm run migrate:clinic-schedule && npm run migrate:account-dependents && npm run migrate:patient-ai-conversations && npm run migrate:daily-queue-numbers && npm run migrate:dental-wellness && npm run migrate:ai-usage && npm run migrate:admin-backups && npm run migrate:admin-backup-offsite && npm run migrate:dental-authorizations && npm run migrate:patient-medical-documents && npm run migrate:appointment-lifecycle && npm run migrate:medical-document-types && npm run migrate:appointment-sms-reminders && npm run migrate:prescriptions && npm run migrate:clinic-branches && npm run migrate:branch-operations && npm run migrate:patient-branch-booking && npm run migrate:branch-check-in && npm run migrate:record-access && npm run migrate:prescription-branches && npm run migrate:hmo-verification && npm run migrate:queue-day-closure && npm run migrate:appointment-booking-services && npm run migrate:queue-sms-called-approaching && npm run migrate:appointment-visit-origin && npm run migrate:document-upload-consent && npm run migrate:appointment-booking-limits",
++    "migrate:dental-document-retention": "node scripts/migrate-dental-document-retention.js",
++    "migrate": "npm run migrate:users && npm run migrate:otp && npm run migrate:portal && npm run migrate:password-reset && npm run migrate:staff-portal && npm run migrate:admin-portal && npm run migrate:dentist-portal && npm run migrate:document-sync && npm run migrate:admin-command-center && npm run migrate:clinical-records && npm run migrate:staff-operations && npm run migrate:patient-sms && npm run migrate:paper-gaps && npm run migrate:dental-chart && npm run migrate:dependent-eligibility && npm run migrate:admin-dashboard-updates && npm run migrate:walkin-qr && npm run migrate:queue-check-in-method && npm run migrate:appointment-services && npm run migrate:expand-clinic-services && npm run migrate:clinical-next-appointment && npm run migrate:patient-clinic-ids && npm run migrate:patient-id-year-month && npm run migrate:patient-data-sync && npm run migrate:dentist-notifications && npm run migrate:patient-notification-entities && npm run migrate:queue-wait-estimates && npm run migrate:visit-multiple-procedures && npm run migrate:clinic-schedule && npm run migrate:account-dependents && npm run migrate:patient-ai-conversations && npm run migrate:daily-queue-numbers && npm run migrate:dental-wellness && npm run migrate:ai-usage && npm run migrate:admin-backups && npm run migrate:admin-backup-offsite && npm run migrate:dental-authorizations && npm run migrate:patient-medical-documents && npm run migrate:appointment-lifecycle && npm run migrate:medical-document-types && npm run migrate:appointment-sms-reminders && npm run migrate:prescriptions && npm run migrate:clinic-branches && npm run migrate:branch-operations && npm run migrate:patient-branch-booking && npm run migrate:branch-check-in && npm run migrate:record-access && npm run migrate:prescription-branches && npm run migrate:hmo-verification && npm run migrate:queue-day-closure && npm run migrate:appointment-booking-services && npm run migrate:queue-sms-called-approaching && npm run migrate:appointment-visit-origin && npm run migrate:document-upload-consent && npm run migrate:appointment-booking-limits && npm run migrate:dental-document-retention",
+     "backup:scheduled": "node scripts/run-scheduled-backup.js",
+     "backup:s3-mock": "node scripts/s3-compat-mock.js",
+     "seed:staff": "node scripts/seed-staff.js",
+diff --git a/backend/routes/clinicalDocumentRoutes.js b/backend/routes/clinicalDocumentRoutes.js
+new file mode 100644
+index 0000000..7c0055e
+--- /dev/null
++++ b/backend/routes/clinicalDocumentRoutes.js
+@@ -0,0 +1,319 @@
++"use strict";
++
++const fs = require("fs");
++const path = require("path");
++const multer = require("multer");
++const medicalDocuments = require("../services/medicalDocuments");
++const clinicalDocuments = require("../services/clinicalDocuments");
++const { rememberFromFile } = require("../services/clinicUploadBlobs");
++const { writeAdminAudit } = require("../services/adminAudit");
++
++function attachClinicalDocumentRoutes(router, {
++  db,
++  openRecord,
++  filterDocuments = (rows) => rows,
++  uploadDirectory,
++  notifyStaff = async () => {},
++}) {
++  fs.mkdirSync(uploadDirectory, { recursive: true });
++  const upload = multer({
++    storage: multer.diskStorage({
++      destination: (_req, _file, callback) => callback(null, uploadDirectory),
++      filename: (_req, file, callback) => {
++        const extension = path.extname(file.originalname || "").toLowerCase();
++        const safeExt = [".pdf", ".jpg", ".jpeg", ".png", ".webp"].includes(extension) ? extension : "";
++        callback(null, `${clinicalDocuments.newDocumentId()}${safeExt}`);
++      },
++    }),
++    limits: { fileSize: clinicalDocuments.MAX_UPLOAD_BYTES, files: 1 },
++    fileFilter: (_req, file, callback) => {
++      if (!clinicalDocuments.ALLOWED_MIME.has(file.mimetype)) {
++        return callback(new Error("Only PDF, JPG, PNG, and WEBP dental documents are accepted."));
++      }
++      callback(null, true);
++    },
++  });
++
++  function parseRecordId(req, res) {
++    const recordId = Number.parseInt(req.params.id, 10);
++    if (!Number.isSafeInteger(recordId) || recordId <= 0) {
++      res.status(400).json({ message: "A valid patient record ID is required." });
++      return null;
++    }
++    return recordId;
++  }
++
++  function sendOpenedError(res, error, fallback) {
++    if (error.status) return res.status(error.status).json({ message: error.message });
++    return res.status(500).json({ message: fallback });
++  }
++
++  async function handleUpload(req, res, { forceXray = false } = {}) {
++    const file = req.file || null;
++    if (!file) {
++      return res.status(400).json({ message: "Choose a PDF, JPG, PNG, or WEBP dental document." });
++    }
++    const recordId = parseRecordId(req, res);
++    if (!recordId) {
++      fs.unlink(file.path, () => {});
++      return undefined;
++    }
++    try {
++      if (medicalDocuments.ALLOWED_MIME.has(String(file.mimetype || "").toLowerCase())) {
++        medicalDocuments.validateMedicalUpload(file);
++      }
++      const opened = await openRecord(req, recordId);
++      const linkedUserId = opened.detail.record.linkedUserId;
++      if (!linkedUserId) {
++        fs.unlink(file.path, () => {});
++        return res.status(409).json({
++          message: "Document uploads need a linked patient account for this record.",
++        });
++      }
++      const category = forceXray
++        ? clinicalDocuments.resolveClinicCategory("xray")
++        : clinicalDocuments.resolveClinicCategory(req.body?.category || req.body?.documentType || "supporting");
++      const documentId = clinicalDocuments.newDocumentId();
++      const originalName = clinicalDocuments.sanitizeOriginalName(file.originalname, category.label);
++      const notes = clinicalDocuments.sanitizeNotes(req.body?.notes);
++      const inserted = await clinicalDocuments.insertClinicDocument(db, {
++        id: documentId,
++        userId: linkedUserId,
++        documentType: category.documentType,
++        originalName,
++        storedName: file.filename,
++        mimeType: file.mimetype,
++        byteSize: file.size,
++        category: category.label,
++        notes,
++        originatingBranchId: opened.branchId || null,
++        uploadedByRole: opened.actor.role,
++        uploadedBy: String(opened.actor.id),
++      });
++      rememberFromFile(db, {
++        relativePath: `uploads/patient-portal/${file.filename}`,
++        filePath: file.path,
++      }).catch(() => {});
++      writeAdminAudit(db, {
++        actorId: String(opened.actor.id),
++        actorName: opened.actor.name,
++        actorRole: opened.actor.role,
++        action: "Dental Document Uploaded",
++        targetType: "patient_document",
++        targetId: documentId,
++        targetLabel: originalName,
++        result: "success",
++        detail: `Patient record ${recordId}. Category ${category.label}.`,
++        ipAddress: req.ip || null,
++      }).catch(() => {});
++      Promise.resolve(
++        notifyStaff({
++          type: "document",
++          title: "Dental document upload",
++          body: `${opened.actor.role === "dentist" ? "A dentist" : "Clinic staff"} uploaded a dental document for a patient record.`,
++          entityType: "document",
++          entityId: documentId,
++          branchId: opened.branchId || null,
++        })
++      ).catch(() => {});
++      const mapped = clinicalDocuments.mapDentalDocument({
++        id: documentId,
++        original_name: originalName,
++        mime_type: file.mimetype,
++        byte_size: file.size,
++        created_at: new Date().toISOString(),
++        document_type: category.documentType,
++        category: category.label,
++        notes,
++        uploaded_by_role: opened.actor.role,
++        retention_review_at: inserted.retentionReviewAt,
++        retention_status: inserted.retentionStatus,
++        status: "uploaded",
++      });
++      return res.status(201).json({
++        message: "Document saved to this patient record.",
++        document: mapped,
++        policy: clinicalDocuments.RETENTION_POLICY_NOTE,
++      });
++    } catch (error) {
++      if (file?.path) fs.unlink(file.path, () => {});
++      if (error.status) return res.status(error.status).json({ message: error.message });
++      return res.status(500).json({ message: error.message || "Unable to save the dental document." });
++    }
++  }
++
++  function acceptUpload(req, res, next) {
++    const run = upload.any();
++    run(req, res, (uploadError) => {
++      if (uploadError) {
++        if (req.file?.path) fs.unlink(req.file.path, () => {});
++        const tooLarge = uploadError.code === "LIMIT_FILE_SIZE";
++        return res.status(400).json({
++          message: tooLarge
++            ? "Dental documents must be 5 MB or smaller."
++            : uploadError.message || "Choose a PDF, JPG, PNG, or WEBP dental document.",
++        });
++      }
++      const files = req.files || [];
++      req.file = files.find((item) => ["file", "document", "xray"].includes(item.fieldname)) || files[0] || req.file;
++      return next();
++    });
++  }
++
++  router.get("/patients/:id/dental-documents", async (req, res) => {
++    const recordId = parseRecordId(req, res);
++    if (!recordId) return undefined;
++    try {
++      const opened = await openRecord(req, recordId);
++      const linkedUserId = opened.detail.record.linkedUserId;
++      if (!linkedUserId) {
++        return res.json({
++          documents: [],
++          policy: clinicalDocuments.RETENTION_POLICY_NOTE,
++          message: "No linked patient portal account — dental documents appear after the patient registers.",
++        });
++      }
++      const result = await clinicalDocuments.listDentalDocuments(db, linkedUserId);
++      const seen = new Set();
++      const documents = filterDocuments(result.rows || [], opened)
++        .filter((row) => {
++          const key = String(row.id);
++          if (seen.has(key)) return false;
++          seen.add(key);
++          return true;
++        })
++        .map((row) => clinicalDocuments.mapDentalDocument(row));
++      return res.json({
++        documents,
++        policy: clinicalDocuments.RETENTION_POLICY_NOTE,
++      });
++    } catch (error) {
++      return sendOpenedError(res, error, "Unable to load dental documents.");
++    }
++  });
++
++  router.get("/patients/:id/dental-documents/:documentId/download", async (req, res) => {
++    const recordId = parseRecordId(req, res);
++    if (!recordId) return undefined;
++    try {
++      const opened = await openRecord(req, recordId);
++      const linkedUserId = opened.detail.record.linkedUserId;
++      if (!linkedUserId) return res.status(404).json({ message: "Document not found." });
++      let result;
++      try {
++        result = await db.query(
++          `SELECT original_name, stored_name, mime_type, originating_branch_id, document_type
++           FROM patient_portal_documents
++           WHERE id = $1 AND user_id = $2 AND document_type = ANY($3::text[])
++           LIMIT 1`,
++          [req.params.documentId, String(linkedUserId), clinicalDocuments.DENTAL_DOCUMENT_TYPES]
++        );
++      } catch (error) {
++        if (error.code !== "42703") throw error;
++        result = await db.query(
++          `SELECT original_name, stored_name, mime_type, document_type
++           FROM patient_portal_documents
++           WHERE id = $1 AND user_id = $2 AND document_type = ANY($3::text[])
++           LIMIT 1`,
++          [req.params.documentId, String(linkedUserId), clinicalDocuments.DENTAL_DOCUMENT_TYPES]
++        );
++      }
++      const visible = filterDocuments(result.rows || [], opened);
++      if (!visible.length) return res.status(404).json({ message: "Document not found." });
++      const document = visible[0];
++      const filePath = medicalDocuments.resolveStoredPath(uploadDirectory, document.stored_name);
++      if (!filePath || !fs.existsSync(filePath)) {
++        return res.status(404).json({ message: "Document file is unavailable." });
++      }
++      const safeName = clinicalDocuments.sanitizeOriginalName(document.original_name);
++      const mime = clinicalDocuments.ALLOWED_MIME.has(String(document.mime_type || "").toLowerCase())
++        ? document.mime_type
++        : "application/octet-stream";
++      const inline =
++        String(req.query.inline || "").toLowerCase() === "1" ||
++        String(req.query.disposition || "").toLowerCase() === "inline";
++      res.setHeader("X-Content-Type-Options", "nosniff");
++      res.setHeader("Cache-Control", "private, no-store");
++      res.setHeader("Content-Type", mime);
++      res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${safeName}"`);
++      return res.sendFile(filePath);
++    } catch (error) {
++      return sendOpenedError(res, error, "Unable to download the dental document.");
++    }
++  });
++
++  router.post("/patients/:id/dental-documents", acceptUpload, (req, res) => handleUpload(req, res));
++  router.post("/patients/:id/xrays", acceptUpload, (req, res) => handleUpload(req, res, { forceXray: true }));
++
++  router.patch("/patients/:id/dental-documents/:documentId/retention", async (req, res) => {
++    const recordId = parseRecordId(req, res);
++    if (!recordId) return undefined;
++    const action = String(req.body?.action || "").toLowerCase();
++    if (action !== "retain" && action !== "delete") {
++      return res.status(400).json({ message: "Choose retain or delete after the 5-year review." });
++    }
++    try {
++      const opened = await openRecord(req, recordId);
++      const linkedUserId = opened.detail.record.linkedUserId;
++      if (!linkedUserId) return res.status(404).json({ message: "Document not found." });
++      let current;
++      try {
++        current = await db.query(
++          `SELECT *
++           FROM patient_portal_documents
++           WHERE id = $1 AND user_id = $2 AND document_type = ANY($3::text[])
++           LIMIT 1`,
++          [req.params.documentId, String(linkedUserId), clinicalDocuments.DENTAL_DOCUMENT_TYPES]
++        );
++      } catch (error) {
++        if (error.code !== "42703") throw error;
++        return res.status(503).json({
++          message: "Document retention review is not available. Run npm run migrate:dental-document-retention.",
++        });
++      }
++      const visible = filterDocuments(current.rows || [], opened);
++      if (!visible.length) return res.status(404).json({ message: "Document not found." });
++      const row = visible[0];
++      const mapped = clinicalDocuments.mapDentalDocument(row);
++      if (mapped.retentionStatus !== "pending_review" && mapped.retentionStatus !== "retained") {
++        return res.status(409).json({
++          message: "This document is not due for 5-year review yet.",
++          document: mapped,
++        });
++      }
++      if (action === "retain") {
++        const updated = await db.query(
++          `UPDATE patient_portal_documents
++           SET retention_status = 'retained',
++               retained_at = CURRENT_TIMESTAMP,
++               retained_by = $1,
++               retained_by_name = $2
++           WHERE id = $3 AND user_id = $4
++           RETURNING *`,
++          [String(opened.actor.id), opened.actor.name, req.params.documentId, String(linkedUserId)]
++        );
++        return res.json({
++          message: "Document retained as part of the patient record.",
++          document: clinicalDocuments.mapDentalDocument(updated.rows[0] || row),
++          policy: clinicalDocuments.RETENTION_POLICY_NOTE,
++        });
++      }
++      const stored = row.stored_name;
++      await db.query(
++        `DELETE FROM patient_portal_documents
++         WHERE id = $1 AND user_id = $2`,
++        [req.params.documentId, String(linkedUserId)]
++      );
++      const filePath = medicalDocuments.resolveStoredPath(uploadDirectory, stored);
++      if (filePath && fs.existsSync(filePath)) fs.unlink(filePath, () => {});
++      return res.json({
++        message: "Document deleted after 5-year review.",
++        policy: clinicalDocuments.RETENTION_POLICY_NOTE,
++      });
++    } catch (error) {
++      return sendOpenedError(res, error, "Unable to update document retention.");
++    }
++  });
++}
++
++module.exports = { attachClinicalDocumentRoutes };
+diff --git a/backend/routes/dentistPortal.js b/backend/routes/dentistPortal.js
+index 9c9ed78..17a153e 100644
+--- a/backend/routes/dentistPortal.js
++++ b/backend/routes/dentistPortal.js
+@@ -16,6 +16,7 @@ const { writeAdminAudit } = require("../services/adminAudit");
+ const recordAccess = require("../services/recordAccess");
+ const { attachDentalAuthorizationRoutes } = require("./dentalAuthorization");
+ const { attachPrescriptionRoutes } = require("./prescriptions");
++const { attachClinicalDocumentRoutes } = require("./clinicalDocumentRoutes");
+ const { insertPatientNotification } = require("../services/patientPortalNotifications");
+ const {
+   getServiceDurationMinutes,
+@@ -814,6 +815,30 @@ function createDentistPortalRouter({
+   void notifyDentist;
+   attachDentalAuthorizationRoutes(router, { db, role: "dentist" });
+   attachPrescriptionRoutes(router, { db, role: "dentist", notifyStaff });
++  attachClinicalDocumentRoutes(router, {
++    db,
++    uploadDirectory,
++    notifyStaff,
++    openRecord: async (req, recordId) => {
++      const opened = await openPatientChart(req, recordId);
++      const name = `${req.dentist?.first_name || ""} ${req.dentist?.last_name || ""}`.trim() || "Dentist";
++      return {
++        ...opened,
++        branchId: req.branchAccess?.activeBranch?.id || null,
++        actor: { id: req.dentist.id, name, role: "dentist" },
++      };
++    },
++    filterDocuments: (rows, opened) =>
++      (rows || []).filter((row) => {
++        if (row.originating_branch_id == null || row.originating_branch_id === "") return true;
++        return recordAccess.restrictedAllowed({
++          originatingBranchId: row.originating_branch_id,
++          encounterBranchIds: opened.access?.encounterBranchIds,
++          grants: opened.access?.grants,
++          scope: row.document_type === "xray" ? "xrays" : "medical_documents",
++        });
++      }),
++  });
+ 
+   router.get("/dashboard", async (req, res) => {
+     if (!req.branchAccess?.activeBranch && !req.branchAccess?.legacy) {
+diff --git a/backend/routes/staffPortal.js b/backend/routes/staffPortal.js
+index 665439a..fc08824 100644
+--- a/backend/routes/staffPortal.js
++++ b/backend/routes/staffPortal.js
+@@ -1,6 +1,7 @@
+ "use strict";
+ 
+ const crypto = require("crypto");
++const path = require("path");
+ const bcrypt = require("bcrypt");
+ const express = require("express");
+ const clinicalPatients = require("../services/clinicalPatients");
+@@ -21,6 +22,8 @@ const { markQueueServingStarted, recordTreatmentComplete } = require("../service
+ const { attachDentalAuthorizationRoutes } = require("./dentalAuthorization");
+ const { attachPrescriptionRoutes } = require("./prescriptions");
+ const { attachStaffClinicalMutations } = require("./staffClinicalMutations");
++const { attachClinicalDocumentRoutes } = require("./clinicalDocumentRoutes");
++const medicalDocuments = require("../services/medicalDocuments");
+ const { updatePasswordHash } = require("../services/sessionRevocation");
+ const branchAccess = require("../services/branchAccess");
+ const {
+@@ -1773,6 +1776,24 @@ function createStaffPortalRouter({
+     });
+   });
+ 
++  attachClinicalDocumentRoutes(router, {
++    db,
++    uploadDirectory: path.join(process.cwd(), "uploads", "patient-portal"),
++    notifyStaff,
++    openRecord: async (req, recordId) => {
++      const opened = await requireStaffEligibleRecord(req, recordId);
++      const name = `${req.staff.first_name || ""} ${req.staff.last_name || ""}`.trim() || "Clinic Staff";
++      return {
++        ...opened,
++        actor: { id: req.staff.id, name, role: "staff" },
++      };
++    },
++    filterDocuments: (rows, opened) =>
++      (rows || []).filter((row) => {
++        const origin = row.originating_branch_id;
++        return origin == null || origin === "" || String(origin) === String(opened.branchId);
++      }),
++  });
+   attachStaffClinicalMutations(router, {
+     db,
+     requireStaffEligibleRecord,
+@@ -2178,7 +2199,7 @@ function createStaffPortalRouter({
+     staffRecordDocuments(req, res, { documentType: "xray", responseKey: "xrays" })
+   );
+   router.get("/patients/:id/medical-documents", (req, res) =>
+-    staffRecordDocuments(req, res, { documentType: "medical", responseKey: "documents" })
++    staffRecordDocuments(req, res, { documentType: medicalDocuments.DOCUMENT_TYPE, responseKey: "documents" })
+   );
+   router.get("/patients/:id/documents", (req, res) => staffRecordDocuments(req, res, { responseKey: "documents" }));
+   router.get("/patients/:id/attachments", (req, res) =>
+diff --git a/backend/scripts/migrate-dental-document-retention.js b/backend/scripts/migrate-dental-document-retention.js
+new file mode 100644
+index 0000000..7716c1b
+--- /dev/null
++++ b/backend/scripts/migrate-dental-document-retention.js
+@@ -0,0 +1,20 @@
++"use strict";
++
++const db = require("../db");
++const { applyDentalDocumentRetentionSchema } = require("../services/clinicalDocuments");
++
++async function migrate() {
++  const result = await applyDentalDocumentRetentionSchema(db);
++  console.log(`Applied migrations/${result.file} (dental document 5-year retention).`);
++}
++
++if (require.main === module) {
++  migrate()
++    .then(() => process.exit(0))
++    .catch((error) => {
++      console.error("Dental document retention migration failed:", error.message);
++      process.exit(1);
++    });
++}
++
++module.exports = { migrate };
+diff --git a/backend/services/clinicalDocuments.js b/backend/services/clinicalDocuments.js
+new file mode 100644
+index 0000000..9b23bbb
+--- /dev/null
++++ b/backend/services/clinicalDocuments.js
+@@ -0,0 +1,292 @@
++"use strict";
++
++const crypto = require("crypto");
++const fs = require("fs");
++const path = require("path");
++const medicalDocuments = require("./medicalDocuments");
++
++const MIGRATION_FILE = "070_dental_document_retention.sql";
++const RETENTION_YEARS = 5;
++const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
++const ALLOWED_MIME = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]);
++const DENTAL_DOCUMENT_TYPES = ["medical_document", "xray", "clinic_document"];
++const RETENTION_POLICY_NOTE =
++  "Documents are kept as part of the patient's record for 5 years and are subject to review after 5 years to remain or be deleted.";
++
++const CLINIC_DOCUMENT_CATEGORIES = [
++  { id: "xray", label: "X-Ray", documentType: "xray" },
++  { id: "medical_clearance", label: "Medical Clearance", documentType: "clinic_document" },
++  { id: "prescription", label: "Prescription", documentType: "clinic_document" },
++  { id: "lab_result", label: "Lab Result", documentType: "clinic_document" },
++  { id: "referral", label: "Referral Letter", documentType: "clinic_document" },
++  { id: "supporting", label: "Supporting Document", documentType: "clinic_document" },
++];
++
++function addYears(value, years) {
++  const date = new Date(value || Date.now());
++  if (Number.isNaN(date.getTime())) {
++    const fallback = new Date();
++    fallback.setUTCFullYear(fallback.getUTCFullYear() + years);
++    return fallback;
++  }
++  date.setUTCFullYear(date.getUTCFullYear() + years);
++  return date;
++}
++
++async function applyDentalDocumentRetentionSchema(db) {
++  await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", MIGRATION_FILE), "utf8"));
++  return { file: MIGRATION_FILE };
++}
++
++function resolveClinicCategory(value) {
++  const raw = String(value || "").trim().toLowerCase();
++  if (!raw) return CLINIC_DOCUMENT_CATEGORIES.find((item) => item.id === "supporting");
++  const matched = CLINIC_DOCUMENT_CATEGORIES.find(
++    (item) => item.id === raw || item.label.toLowerCase() === raw
++  );
++  if (matched) return matched;
++  const medical = medicalDocuments.resolveDocumentType(value);
++  if (medical?.id === "dental_xray") return CLINIC_DOCUMENT_CATEGORIES[0];
++  if (medical?.id === "medical_clearance") return CLINIC_DOCUMENT_CATEGORIES[1];
++  if (medical?.id === "referral") return CLINIC_DOCUMENT_CATEGORIES[4];
++  return { id: "supporting", label: medical?.label || String(value).trim() || "Supporting Document", documentType: "clinic_document" };
++}
++
++function categoryLabel(row) {
++  if (row.document_type === "xray" || String(row.category || "").toLowerCase() === "xray") {
++    return "X-Ray";
++  }
++  const fromClinic = CLINIC_DOCUMENT_CATEGORIES.find(
++    (item) => item.id === String(row.category || "").toLowerCase() || item.label === row.category
++  );
++  if (fromClinic) return fromClinic.label;
++  return medicalDocuments.displayDocumentCategory(row.category) || "Supporting Document";
++}
++
++function inferSource(row) {
++  const role = String(row.uploaded_by_role || "").toLowerCase();
++  if (role === "patient" || row.document_type === "medical_document") {
++    return { source: "patient_booking", sourceBadge: "Uploaded by Patient (Booking)" };
++  }
++  if (role === "dentist") {
++    return { source: "clinic", sourceBadge: "Uploaded by Clinic (Dentist)" };
++  }
++  if (role === "staff" || role === "clinic" || row.document_type === "xray" || row.document_type === "clinic_document") {
++    return { source: "clinic", sourceBadge: role === "staff" ? "Uploaded by Clinic (Staff)" : "Uploaded by Clinic" };
++  }
++  return { source: "clinic", sourceBadge: "Uploaded by Clinic" };
++}
++
++function retentionFor(row, now = new Date()) {
++  const uploadedAt = row.created_at || now;
++  const reviewAt = row.retention_review_at ? new Date(row.retention_review_at) : addYears(uploadedAt, RETENTION_YEARS);
++  const stored = String(row.retention_status || "active").toLowerCase();
++  if (stored === "retained") {
++    return {
++      retentionStatus: "retained",
++      retentionLabel: "Retained after 5-year review",
++      retentionReviewAt: reviewAt.toISOString(),
++    };
++  }
++  if (!Number.isNaN(reviewAt.getTime()) && reviewAt <= now) {
++    return {
++      retentionStatus: "pending_review",
++      retentionLabel: "Due for 5-Year Review",
++      retentionReviewAt: reviewAt.toISOString(),
++    };
++  }
++  return {
++    retentionStatus: "active",
++    retentionLabel: "Active",
++    retentionReviewAt: reviewAt.toISOString(),
++  };
++}
++
++function mapDentalDocument(row) {
++  if (!row) return null;
++  const source = inferSource(row);
++  const retention = retentionFor(row);
++  const category = categoryLabel(row);
++  return {
++    id: row.id,
++    name: row.original_name,
++    filename: row.original_name,
++    mimeType: row.mime_type,
++    size: Number(row.byte_size) || 0,
++    uploadedAt: row.created_at,
++    documentType: row.document_type || null,
++    category,
++    notes: row.notes || null,
++    status: row.status || "uploaded",
++    reviewedAt: row.reviewed_at || null,
++    reviewedByName: row.reviewed_by_name || null,
++    appointmentId: row.appointment_id || null,
++    appointmentStatus: row.appointment_status || null,
++    appointment: row.service_name
++      ? {
++          id: row.appointment_id,
++          service: row.service_name,
++          date: row.appointment_date,
++          time: row.appointment_time,
++          status: row.appointment_status || null,
++        }
++      : null,
++    ...source,
++    ...retention,
++  };
++}
++
++function listSelectSql(includeRetention) {
++  const extra = includeRetention
++    ? `,
++             document.uploaded_by_role,
++             document.retention_review_at,
++             document.retention_status,
++             document.notes`
++    : "";
++  return `SELECT
++             document.id,
++             document.original_name,
++             document.mime_type,
++             document.byte_size,
++             document.created_at,
++             document.document_type,
++             document.originating_branch_id,
++             document.category,
++             document.status,
++             document.reviewed_at,
++             document.reviewed_by_name,
++             document.appointment_id,
++             appointment.service_name,
++             appointment.appointment_date,
++             appointment.appointment_time,
++             appointment.status AS appointment_status${extra}
++           FROM patient_portal_documents AS document
++           LEFT JOIN patient_portal_appointments AS appointment
++             ON appointment.id = document.appointment_id
++           WHERE document.user_id = $1
++             AND document.document_type = ANY($2::text[])
++           ORDER BY document.created_at DESC`;
++}
++
++async function listDentalDocuments(db, userId) {
++  const params = [String(userId), DENTAL_DOCUMENT_TYPES];
++  try {
++    return await db.query(listSelectSql(true), params);
++  } catch (error) {
++    if (error.code !== "42703") throw error;
++    try {
++      return await db.query(listSelectSql(false), params);
++    } catch (inner) {
++      if (inner.code !== "42703") throw inner;
++      try {
++        return await db.query(
++          `SELECT id, original_name, mime_type, byte_size, created_at, document_type, originating_branch_id
++           FROM patient_portal_documents
++           WHERE user_id = $1
++             AND document_type = ANY($2::text[])
++           ORDER BY created_at DESC`,
++          params
++        );
++      } catch (legacy) {
++        if (legacy.code !== "42703") throw legacy;
++        return db.query(
++          `SELECT id, original_name, mime_type, byte_size, created_at, document_type
++           FROM patient_portal_documents
++           WHERE user_id = $1
++             AND document_type = ANY($2::text[])
++           ORDER BY created_at DESC`,
++          params
++        );
++      }
++    }
++  }
++}
++
++async function insertClinicDocument(db, {
++  id,
++  userId,
++  documentType,
++  originalName,
++  storedName,
++  mimeType,
++  byteSize,
++  category,
++  notes,
++  originatingBranchId,
++  uploadedByRole,
++  uploadedBy,
++}) {
++  const reviewAt = addYears(new Date(), RETENTION_YEARS);
++  try {
++    await db.query(
++      `INSERT INTO patient_portal_documents (
++         id, user_id, document_type, original_name, stored_name, mime_type, byte_size,
++         category, notes, originating_branch_id, uploaded_by_role, uploaded_by,
++         retention_review_at, retention_status, status
++       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'active', 'uploaded')`,
++      [
++        id,
++        String(userId),
++        documentType,
++        originalName,
++        storedName,
++        mimeType,
++        byteSize,
++        category || null,
++        notes || null,
++        originatingBranchId || null,
++        uploadedByRole || null,
++        uploadedBy || null,
++        reviewAt.toISOString(),
++      ]
++    );
++    return { retentionReviewAt: reviewAt.toISOString(), retentionStatus: "active" };
++  } catch (error) {
++    if (error.code !== "42703") throw error;
++    await db.query(
++      `INSERT INTO patient_portal_documents (
++         id, user_id, document_type, original_name, stored_name, mime_type, byte_size
++       ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
++      [id, String(userId), documentType, originalName, storedName, mimeType, byteSize]
++    );
++    return { retentionReviewAt: reviewAt.toISOString(), retentionStatus: "active" };
++  }
++}
++
++function newDocumentId() {
++  return crypto.randomUUID();
++}
++
++function sanitizeOriginalName(name, fallback = "dental-document") {
++  return String(name || fallback).replace(/[\r\n"]/g, "").slice(0, 200) || fallback;
++}
++
++function sanitizeNotes(value) {
++  const raw = String(value || "")
++    .replace(/[\u0000-\u001f\u007f]/g, "")
++    .replace(/\s+/g, " ")
++    .trim()
++    .slice(0, 500);
++  return raw || null;
++}
++
++module.exports = {
++  MIGRATION_FILE,
++  RETENTION_YEARS,
++  MAX_UPLOAD_BYTES,
++  ALLOWED_MIME,
++  DENTAL_DOCUMENT_TYPES,
++  RETENTION_POLICY_NOTE,
++  CLINIC_DOCUMENT_CATEGORIES,
++  applyDentalDocumentRetentionSchema,
++  addYears,
++  resolveClinicCategory,
++  mapDentalDocument,
++  retentionFor,
++  listDentalDocuments,
++  insertClinicDocument,
++  newDocumentId,
++  sanitizeOriginalName,
++  sanitizeNotes,
++};
+diff --git a/backend/test/branchPatientRecords.test.js b/backend/test/branchPatientRecords.test.js
+index 3d63c26..4cb76cc 100644
+--- a/backend/test/branchPatientRecords.test.js
++++ b/backend/test/branchPatientRecords.test.js
+@@ -355,6 +355,61 @@ test("Staff lists patients with booked appointments at their assigned branch; de
+   });
+   assert.equal(xrayTypeDeny.status, 400);
+ 
++  const { applyDentalDocumentRetentionSchema } = require("../services/clinicalDocuments");
++  await applyDentalDocumentRetentionSchema(db);
++  const bookingDocId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
++  const apptA = await db.query(
++    `SELECT id FROM patient_portal_appointments WHERE user_id = $1 ORDER BY id LIMIT 1`,
++    [String(patientA)]
++  );
++  await db.query(
++    `INSERT INTO patient_portal_documents (
++       id, user_id, document_type, original_name, stored_name, mime_type, byte_size, originating_branch_id, uploaded_by_role
++     ) VALUES ($1, $2, 'medical_document', 'clearance.pdf', 'clearance.pdf', 'application/pdf', 12, $3, 'patient')`,
++    [bookingDocId, String(patientA), branchA]
++  );
++  const staffDocs = await request("GET", `/api/staff/patients/${recordA}/dental-documents`, { token: tStaffA });
++  assert.equal(staffDocs.status, 200, JSON.stringify(staffDocs.body));
++  const staffNames = (staffDocs.body.documents || []).map((row) => row.filename || row.name);
++  assert.equal(staffNames.includes("clearance.pdf"), true, JSON.stringify(staffDocs.body.documents));
++  assert.equal(staffNames.includes("bitewing.jpg"), true, JSON.stringify(staffDocs.body.documents));
++  assert.match(String(staffDocs.body.policy || ""), /subject to review after 5 years/i);
++  await book(patientA, branchA, String(dentistA), "Dr. Dana Scope", "confirmed", "16:30");
++  if (apptA.rows[0]?.id) {
++    await db.query(`UPDATE patient_portal_appointments SET status = 'cancelled' WHERE id = $1`, [apptA.rows[0].id]);
++  }
++  const storedAfterClose = await db.query(`SELECT id FROM patient_portal_documents WHERE id = $1`, [bookingDocId]);
++  assert.equal(storedAfterClose.rows.length, 1, "booking document must remain after the appointment is cancelled");
++  const afterCancel = await request("GET", `/api/staff/patients/${recordA}/dental-documents`, { token: tStaffA });
++  assert.equal(afterCancel.status, 200, JSON.stringify(afterCancel.body));
++  assert.equal(
++    (afterCancel.body.documents || []).some((row) => (row.filename || row.name) === "clearance.pdf"),
++    true,
++    JSON.stringify(afterCancel.body.documents)
++  );
++  const dentistDocs = await request("GET", `/api/dentist/patients/${recordA}/dental-documents`, { token: tDentA });
++  assert.equal(dentistDocs.status, 200, JSON.stringify(dentistDocs.body));
++  assert.equal(
++    (dentistDocs.body.documents || []).some((row) => (row.filename || row.name) === "clearance.pdf"),
++    true,
++    JSON.stringify(dentistDocs.body)
++  );
++  const dentistUpload = new FormData();
++  dentistUpload.append("file", new Blob([jpeg], { type: "image/jpeg" }), "pano.jpg");
++  dentistUpload.append("category", "xray");
++  const dentistPosted = await request("POST", `/api/dentist/patients/${recordA}/dental-documents`, {
++    token: tDentA,
++    form: dentistUpload,
++  });
++  assert.equal(dentistPosted.status, 201, JSON.stringify(dentistPosted.body));
++  const staffDocsDeny = await request("GET", `/api/staff/patients/${recordB}/dental-documents`, { token: tStaffA });
++  assert.equal(staffDocsDeny.status, 404);
++  const tPatient = tokenFor(patientA, "patient");
++  const patientBlocked = await request("GET", `/api/staff/patients/${recordA}/dental-documents`, { token: tPatient });
++  assert.equal(patientBlocked.status, 403);
++  const staffOnDentist = await request("GET", `/api/dentist/patients/${recordA}/dental-documents`, { token: tStaffA });
++  assert.equal(staffOnDentist.status, 403);
++
+   const treatAllow = await request("GET", `/api/staff/patients/${recordA}/treatments`, { token: tStaffA });
+   assert.equal(treatAllow.status, 200, JSON.stringify(treatAllow.body));
+   assert.equal((treatAllow.body.treatments || []).map((row) => row.treatment).join(), "A filling");
+diff --git a/backend/test/clinicalDocuments.test.js b/backend/test/clinicalDocuments.test.js
+new file mode 100644
+index 0000000..93c5f91
+--- /dev/null
++++ b/backend/test/clinicalDocuments.test.js
+@@ -0,0 +1,437 @@
++"use strict";
++
++const assert = require("node:assert/strict");
++const fs = require("node:fs");
++const os = require("node:os");
++const path = require("node:path");
++const test = require("node:test");
++const express = require("express");
++const clinicalDocuments = require("../services/clinicalDocuments");
++const { attachClinicalDocumentRoutes } = require("../routes/clinicalDocumentRoutes");
++
++const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
++const PDF_BYTES = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
++
++test("retention review is five years from upload and never auto-deletes", () => {
++  const uploadedAt = "2020-01-15T08:00:00.000Z";
++  const mapped = clinicalDocuments.mapDentalDocument({
++    id: "doc-1",
++    original_name: "bitewing.jpg",
++    mime_type: "image/jpeg",
++    byte_size: 12,
++    created_at: uploadedAt,
++    document_type: "xray",
++    uploaded_by_role: "staff",
++    retention_review_at: "2025-01-15T08:00:00.000Z",
++    retention_status: "active",
++  });
++  assert.equal(mapped.category, "X-Ray");
++  assert.equal(mapped.sourceBadge, "Uploaded by Clinic (Staff)");
++  assert.equal(mapped.retentionStatus, "pending_review");
++  assert.equal(mapped.retentionLabel, "Due for 5-Year Review");
++  const future = clinicalDocuments.mapDentalDocument({
++    id: "doc-2",
++    original_name: "clearance.pdf",
++    mime_type: "application/pdf",
++    byte_size: 20,
++    created_at: new Date().toISOString(),
++    document_type: "medical_document",
++    uploaded_by_role: "patient",
++    category: "Medical Clearance",
++  });
++  assert.equal(future.sourceBadge, "Uploaded by Patient (Booking)");
++  assert.equal(future.retentionStatus, "active");
++  const retained = clinicalDocuments.mapDentalDocument({
++    id: "doc-3",
++    original_name: "old.pdf",
++    mime_type: "application/pdf",
++    byte_size: 20,
++    created_at: uploadedAt,
++    document_type: "clinic_document",
++    retention_status: "retained",
++    retention_review_at: "2025-01-15T08:00:00.000Z",
++  });
++  assert.equal(retained.retentionStatus, "retained");
++});
++
++async function listen(app) {
++  const server = await new Promise((resolve) => {
++    const listener = app.listen(0, "127.0.0.1", () => resolve(listener));
++  });
++  return {
++    url: `http://127.0.0.1:${server.address().port}`,
++    async close() {
++      await new Promise((resolve, reject) => {
++        server.close((error) => (error ? reject(error) : resolve()));
++      });
++    },
++  };
++}
++
++function makeStore(seed = []) {
++  return { documents: seed.map((row) => ({ ...row })) };
++}
++
++function mockDb(store) {
++  return {
++    async query(sql, params = []) {
++      if (sql.includes("INSERT INTO clinic_upload_blobs") || sql.includes("INSERT INTO admin_portal_audit_logs")) {
++        return { rows: [] };
++      }
++      if (sql.includes("INSERT INTO patient_portal_documents")) {
++        const row = {
++          id: params[0],
++          user_id: params[1],
++          document_type: params[2],
++          original_name: params[3],
++          stored_name: params[4],
++          mime_type: params[5],
++          byte_size: params[6],
++          category: params[7],
++          notes: params[8],
++          originating_branch_id: params[9],
++          uploaded_by_role: params[10],
++          uploaded_by: params[11],
++          retention_review_at: params[12],
++          retention_status: "active",
++          created_at: new Date().toISOString(),
++          status: "uploaded",
++          appointment_id: null,
++          appointment_status: "cancelled",
++        };
++        store.documents.push(row);
++        return { rows: [row] };
++      }
++      if (sql.includes("FROM patient_portal_documents AS document")) {
++        const types = Array.isArray(params[1]) ? params[1] : [params[1]];
++        return {
++          rows: store.documents.filter(
++            (row) => String(row.user_id) === String(params[0]) && types.includes(row.document_type)
++          ),
++        };
++      }
++      if (sql.includes("FROM patient_portal_documents") && sql.includes("stored_name")) {
++        const types = Array.isArray(params[2]) ? params[2] : [params[2]];
++        return {
++          rows: store.documents.filter(
++            (row) =>
++              row.id === params[0] &&
++              String(row.user_id) === String(params[1]) &&
++              types.includes(row.document_type)
++          ),
++        };
++      }
++      if (sql.includes("UPDATE patient_portal_documents") && sql.includes("retention_status = 'retained'")) {
++        const row = store.documents.find(
++          (item) => item.id === params[2] && String(item.user_id) === String(params[3])
++        );
++        if (!row) return { rows: [] };
++        row.retention_status = "retained";
++        return { rows: [row] };
++      }
++      if (sql.includes("SELECT *") && sql.includes("FROM patient_portal_documents")) {
++        const types = Array.isArray(params[2]) ? params[2] : [params[2]];
++        return {
++          rows: store.documents.filter(
++            (row) =>
++              row.id === params[0] &&
++              String(row.user_id) === String(params[1]) &&
++              types.includes(row.document_type)
++          ),
++        };
++      }
++      if (sql.includes("DELETE FROM patient_portal_documents")) {
++        store.documents = store.documents.filter(
++          (row) => !(row.id === params[0] && String(row.user_id) === String(params[1]))
++        );
++        return { rows: [] };
++      }
++      return { rows: [] };
++    },
++  };
++}
++
++async function startPortal({ role = "staff", documents = [], linkedUserId = "patient-1", deny = false } = {}) {
++  const uploadDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "dentasync-clinical-docs-"));
++  const store = makeStore(documents);
++  const app = express();
++  app.use(express.json());
++  const router = express.Router();
++  router.use((req, res, next) => {
++    if (deny) {
++      const error = new Error("Patient record not found.");
++      error.status = 404;
++      return res.status(404).json({ message: error.message });
++    }
++    req.user = { id: `${role}-1`, role };
++    next();
++  });
++  attachClinicalDocumentRoutes(router, {
++    db: mockDb(store),
++    uploadDirectory,
++    openRecord: async () => ({
++      detail: { record: { linkedUserId } },
++      branchId: 1,
++      access: { encounterBranchIds: ["1"], grants: [] },
++      actor: { id: `${role}-1`, name: "Tester", role },
++    }),
++    filterDocuments: (rows) =>
++      rows.filter((row) => row.originating_branch_id == null || String(row.originating_branch_id) === "1"),
++  });
++  app.use("/", router);
++  const server = await listen(app);
++  return {
++    url: server.url,
++    store,
++    uploadDirectory,
++    async close() {
++      await server.close();
++      fs.rmSync(uploadDirectory, { recursive: true, force: true });
++    },
++  };
++}
++
++test("staff and dentist list booking uploads with clinic x-rays without duplicates", async () => {
++  const documents = [
++    {
++      id: "book-1",
++      user_id: "patient-1",
++      document_type: "medical_document",
++      original_name: "clearance.pdf",
++      stored_name: "stored-clearance.pdf",
++      mime_type: "application/pdf",
++      byte_size: 12,
++      category: "Medical Clearance",
++      created_at: "2026-10-01T02:00:00.000Z",
++      uploaded_by_role: "patient",
++      appointment_id: 88,
++      service_name: "Cleaning",
++      appointment_date: "2026-10-02",
++      appointment_status: "cancelled",
++      originating_branch_id: 1,
++    },
++    {
++      id: "xray-1",
++      user_id: "patient-1",
++      document_type: "xray",
++      original_name: "bitewing.jpg",
++      stored_name: "stored-xray.jpg",
++      mime_type: "image/jpeg",
++      byte_size: 8,
++      created_at: "2026-10-03T02:00:00.000Z",
++      uploaded_by_role: "staff",
++      originating_branch_id: 1,
++    },
++  ];
++  for (const role of ["staff", "dentist"]) {
++    const portal = await startPortal({ role, documents });
++    try {
++      const list = await fetch(`${portal.url}/patients/11/dental-documents`);
++      assert.equal(list.status, 200);
++      const body = await list.json();
++      assert.equal(body.documents.length, 2);
++      assert.match(body.policy, /subject to review after 5 years/i);
++      const booking = body.documents.find((row) => row.id === "book-1");
++      const xray = body.documents.find((row) => row.id === "xray-1");
++      assert.equal(booking.sourceBadge, "Uploaded by Patient (Booking)");
++      assert.equal(booking.appointmentStatus, "cancelled");
++      assert.equal(xray.category, "X-Ray");
++      assert.equal(xray.sourceBadge, "Uploaded by Clinic (Staff)");
++    } finally {
++      await portal.close();
++    }
++  }
++});
++
++test("staff and dentist can upload a dental document onto the patient record", async () => {
++  for (const role of ["staff", "dentist"]) {
++    const portal = await startPortal({ role });
++    try {
++      const form = new FormData();
++      form.append("file", new Blob([PDF_BYTES], { type: "application/pdf" }), "lab-result.pdf");
++      form.append("category", "lab_result");
++      form.append("notes", "CBC from referring clinic");
++      const uploaded = await fetch(`${portal.url}/patients/11/dental-documents`, {
++        method: "POST",
++        body: form,
++      });
++      const body = await uploaded.json().catch(() => ({}));
++      assert.equal(uploaded.status, 201, JSON.stringify(body));
++      assert.equal(body.document.category, "Lab Result");
++      assert.equal(body.document.filename, "lab-result.pdf");
++      assert.equal(body.document.retentionStatus, "active");
++      const reviewAt = new Date(body.document.retentionReviewAt).getUTCFullYear();
++      assert.equal(reviewAt, new Date().getUTCFullYear() + 5);
++      const listed = await fetch(`${portal.url}/patients/11/dental-documents`);
++      const listedBody = await listed.json();
++      assert.equal(listedBody.documents.length, 1);
++    } finally {
++      await portal.close();
++    }
++  }
++});
++
++test("x-ray upload alias still stores an x-ray visible under dental documents", async () => {
++  const portal = await startPortal({ role: "staff" });
++  try {
++    const form = new FormData();
++    form.append("xray", new Blob([JPEG_BYTES], { type: "image/jpeg" }), "bitewing.jpg");
++    const uploaded = await fetch(`${portal.url}/patients/11/xrays`, { method: "POST", body: form });
++    const body = await uploaded.json().catch(() => ({}));
++    assert.equal(uploaded.status, 201, JSON.stringify(body));
++    assert.equal(body.document.documentType, "xray");
++    assert.equal(body.document.filename, "bitewing.jpg");
++    const listed = await fetch(`${portal.url}/patients/11/dental-documents`);
++    const listedBody = await listed.json();
++    assert.equal(listedBody.documents[0].category, "X-Ray");
++  } finally {
++    await portal.close();
++  }
++});
++
++test("staff and dentist can download a patient booking document", async () => {
++  const storedName = "stored-clearance.pdf";
++  const documents = [
++    {
++      id: "book-1",
++      user_id: "patient-1",
++      document_type: "medical_document",
++      original_name: "clearance.pdf",
++      stored_name: storedName,
++      mime_type: "application/pdf",
++      byte_size: PDF_BYTES.length,
++      originating_branch_id: 1,
++    },
++  ];
++  for (const role of ["staff", "dentist"]) {
++    const portal = await startPortal({ role, documents });
++    fs.writeFileSync(path.join(portal.uploadDirectory, storedName), PDF_BYTES);
++    try {
++      const download = await fetch(`${portal.url}/patients/11/dental-documents/book-1/download`);
++      assert.equal(download.status, 200);
++      assert.match(download.headers.get("content-disposition") || "", /attachment/);
++    } finally {
++      await portal.close();
++    }
++  }
++});
++
++test("five-year review can retain or delete, and active files cannot be auto-deleted", async () => {
++  const documents = [
++    {
++      id: "due-1",
++      user_id: "patient-1",
++      document_type: "xray",
++      original_name: "old.jpg",
++      stored_name: "old.jpg",
++      mime_type: "image/jpeg",
++      byte_size: 8,
++      created_at: "2018-01-01T00:00:00.000Z",
++      retention_review_at: "2023-01-01T00:00:00.000Z",
++      retention_status: "active",
++      originating_branch_id: 1,
++    },
++    {
++      id: "fresh-1",
++      user_id: "patient-1",
++      document_type: "clinic_document",
++      original_name: "new.pdf",
++      stored_name: "new.pdf",
++      mime_type: "application/pdf",
++      byte_size: 8,
++      created_at: new Date().toISOString(),
++      retention_status: "active",
++      originating_branch_id: 1,
++    },
++  ];
++  const portal = await startPortal({ role: "dentist", documents });
++  fs.writeFileSync(path.join(portal.uploadDirectory, "old.jpg"), JPEG_BYTES);
++  try {
++    const tooSoon = await fetch(`${portal.url}/patients/11/dental-documents/fresh-1/retention`, {
++      method: "PATCH",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({ action: "delete" }),
++    });
++    assert.equal(tooSoon.status, 409);
++    const retained = await fetch(`${portal.url}/patients/11/dental-documents/due-1/retention`, {
++      method: "PATCH",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({ action: "retain" }),
++    });
++    assert.equal(retained.status, 200);
++    const retainedBody = await retained.json();
++    assert.equal(retainedBody.document.retentionStatus, "retained");
++  } finally {
++    await portal.close();
++  }
++});
++
++test("unauthorized roles are blocked from dental document routes", async () => {
++  const portal = await startPortal({ role: "staff", deny: true });
++  try {
++    const list = await fetch(`${portal.url}/patients/11/dental-documents`);
++    assert.equal(list.status, 404);
++    const form = new FormData();
++    form.append("file", new Blob([PDF_BYTES], { type: "application/pdf" }), "lab-result.pdf");
++    const upload = await fetch(`${portal.url}/patients/11/dental-documents`, { method: "POST", body: form });
++    assert.equal(upload.status, 404);
++  } finally {
++    await portal.close();
++  }
++});
++
++test("070 retention migration is idempotent", async () => {
++  const dotenv = require("dotenv");
++  const { Pool } = require("pg");
++  dotenv.config({ path: path.join(__dirname, "..", ".env") });
++  if (!process.env.DB_PASSWORD && !process.env.DATABASE_URL) {
++    return;
++  }
++  const dbName = `ds_docs_ret_${process.pid}_${Date.now().toString(36)}`;
++  const adminPool = new Pool({
++    user: process.env.DB_USER,
++    host: process.env.DB_HOST || "localhost",
++    database: "postgres",
++    password: process.env.DB_PASSWORD,
++    port: Number(process.env.DB_PORT || 5432),
++  });
++  await adminPool.query(`CREATE DATABASE ${dbName}`);
++  const db = new Pool({
++    user: process.env.DB_USER,
++    host: process.env.DB_HOST || "localhost",
++    database: dbName,
++    password: process.env.DB_PASSWORD,
++    port: Number(process.env.DB_PORT || 5432),
++  });
++  try {
++    await db.query(`
++      CREATE TABLE patient_portal_documents (
++        id UUID PRIMARY KEY,
++        user_id TEXT NOT NULL,
++        document_type TEXT NOT NULL,
++        original_name TEXT NOT NULL,
++        stored_name TEXT NOT NULL,
++        mime_type TEXT NOT NULL,
++        byte_size BIGINT NOT NULL,
++        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
++      )
++    `);
++    await db.query(
++      `INSERT INTO patient_portal_documents (id, user_id, document_type, original_name, stored_name, mime_type, byte_size, created_at)
++       VALUES ('11111111-1111-1111-1111-111111111111', 'patient-1', 'xray', 'old.jpg', 'old.jpg', 'image/jpeg', 12, '2018-06-01T00:00:00Z')`
++    );
++    await clinicalDocuments.applyDentalDocumentRetentionSchema(db);
++    await clinicalDocuments.applyDentalDocumentRetentionSchema(db);
++    const row = await db.query(
++      `SELECT retention_status, retention_review_at, uploaded_by_role
++       FROM patient_portal_documents WHERE original_name = 'old.jpg'`
++    );
++    assert.equal(row.rows[0].retention_status, "pending_review");
++    assert.equal(row.rows[0].uploaded_by_role, "clinic");
++    assert.equal(new Date(row.rows[0].retention_review_at).getUTCFullYear(), 2023);
++  } finally {
++    await db.end().catch(() => {});
++    await adminPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`).catch(() => {});
++    await adminPool.end().catch(() => {});
++  }
++});
+diff --git a/frontend/src/api.js b/frontend/src/api.js
+index 63374b0..8f139a5 100644
+--- a/frontend/src/api.js
++++ b/frontend/src/api.js
+@@ -359,18 +359,40 @@ export const api = {
+     request(`/staff/patients/${patientId}/payments`, { silent: true, ...options }),
+   getStaffXrays: (patientId, options = {}) =>
+     request(`/staff/patients/${patientId}/xrays`, { silent: true, ...options }),
++  getStaffDentalDocuments: (patientId, options = {}) =>
++    request(`/staff/patients/${patientId}/dental-documents`, { silent: true, ...options }),
+   uploadStaffXray: (patientId, file) => {
+     const body = new FormData();
+     body.append("xray", file);
+     return request(`/staff/patients/${patientId}/xrays`, { method: "POST", body });
+   },
++  uploadStaffDentalDocument: (patientId, file, { category, notes } = {}) => {
++    const body = new FormData();
++    body.append("file", file);
++    if (category) body.append("category", category);
++    if (notes) body.append("notes", notes);
++    return request(`/staff/patients/${patientId}/dental-documents`, { method: "POST", body });
++  },
+   viewStaffXray: (patientId, document) =>
+     fetchAuthorizedBlob(`/staff/patients/${patientId}/xrays/${document.id}/download?inline=1`),
++  viewStaffDentalDocument: (patientId, document) =>
++    fetchAuthorizedBlob(`/staff/patients/${patientId}/dental-documents/${document.id}/download?inline=1`),
+   downloadStaffXray: (patientId, document) =>
+     download(
+       `/staff/patients/${patientId}/xrays/${document.id}/download`,
+       document.filename || document.name || "x-ray"
+     ),
++  downloadStaffDentalDocument: (patientId, document) =>
++    download(
++      `/staff/patients/${patientId}/dental-documents/${document.id}/download`,
++      document.filename || document.name || "dental-document"
++    ),
++  reviewStaffDocumentRetention: (patientId, documentId, action) =>
++    request(`/staff/patients/${patientId}/dental-documents/${documentId}/retention`, {
++      method: "PATCH",
++      body: { action },
++      silent: true,
++    }),
+   getStaffMedicalDocuments: (patientId, options = {}) =>
+     request(`/staff/patients/${patientId}/medical-documents`, { silent: true, ...options }),
+   viewStaffMedicalDocument: (patientId, document) =>
+@@ -489,6 +511,28 @@ export const api = {
+     }),
+   getDentistPatientXrays: (patientId, options = {}) =>
+     request(`/dentist/patients/${patientId}/xrays`, options),
++  getDentistDentalDocuments: (patientId, options = {}) =>
++    request(`/dentist/patients/${patientId}/dental-documents`, { silent: true, ...options }),
++  uploadDentistDentalDocument: (patientId, file, { category, notes } = {}) => {
++    const body = new FormData();
++    body.append("file", file);
++    if (category) body.append("category", category);
++    if (notes) body.append("notes", notes);
++    return request(`/dentist/patients/${patientId}/dental-documents`, { method: "POST", body });
++  },
++  viewDentistDentalDocument: (patientId, document) =>
++    fetchAuthorizedBlob(`/dentist/patients/${patientId}/dental-documents/${document.id}/download?inline=1`),
++  downloadDentistDentalDocument: (patientId, document) =>
++    download(
++      `/dentist/patients/${patientId}/dental-documents/${document.id}/download`,
++      document.filename || document.name || "dental-document"
++    ),
++  reviewDentistDocumentRetention: (patientId, documentId, action) =>
++    request(`/dentist/patients/${patientId}/dental-documents/${documentId}/retention`, {
++      method: "PATCH",
++      body: { action },
++      silent: true,
++    }),
+   getDentistMedicalDocuments: (patientId, options = {}) =>
+     request(`/dentist/patients/${patientId}/medical-documents`, { silent: true, ...options }),
+   viewDentistMedicalDocument: (patientId, document) =>
+diff --git a/frontend/src/pages/DentistRecordsPage.jsx b/frontend/src/pages/DentistRecordsPage.jsx
+index 5614ee6..443056b 100644
+--- a/frontend/src/pages/DentistRecordsPage.jsx
++++ b/frontend/src/pages/DentistRecordsPage.jsx
+@@ -180,6 +180,18 @@ function listValue(value) {
+   return text || "—";
+ }
+ 
++const RETENTION_POLICY_NOTE =
++  "Documents are kept as part of the patient's record for 5 years and are subject to review after 5 years to remain or be deleted.";
++
++const DENTAL_UPLOAD_CATEGORIES = [
++  { id: "xray", label: "X-Ray" },
++  { id: "medical_clearance", label: "Medical Clearance" },
++  { id: "prescription", label: "Prescription" },
++  { id: "lab_result", label: "Lab Result" },
++  { id: "referral", label: "Referral Letter" },
++  { id: "supporting", label: "Supporting Document" },
++];
++
+ const RECORD_MENU = [
+   {
+     id: "personal",
+@@ -393,6 +405,14 @@ function xrayFileType(document) {
+   return "";
+ }
+ 
++function documentSourceBadge(document) {
++  if (document?.sourceBadge) return document.sourceBadge;
++  if (document?.documentType === "medical_document" || document?.source === "patient_booking") {
++    return "Uploaded by Patient (Booking)";
++  }
++  return "Uploaded by Clinic";
++}
++
+ function formatXrayUploaded(document) {
+   if (!document?.uploadedAt) return "—";
+   return new Intl.DateTimeFormat("en-US", {
+@@ -439,17 +459,19 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+     addTreatment: isStaff ? api.addStaffTreatment : api.addDentistTreatment,
+     updateTreatment: isStaff ? api.updateStaffTreatment : api.updateDentistTreatment,
+     deleteTreatment: isStaff ? api.deleteStaffTreatment : api.deleteDentistTreatment,
+-    documents: isStaff ? api.getStaffMedicalDocuments : api.getDentistMedicalDocuments,
+-    viewDocument: isStaff ? api.viewStaffMedicalDocument : api.viewDentistMedicalDocument,
+-    downloadDocument: isStaff ? api.downloadStaffMedicalDocument : api.downloadDentistMedicalDocument,
++    documents: isStaff ? api.getStaffDentalDocuments : api.getDentistDentalDocuments,
++    legacyDocuments: isStaff ? api.getStaffMedicalDocuments : api.getDentistMedicalDocuments,
++    viewDocument: isStaff ? api.viewStaffDentalDocument : api.viewDentistDentalDocument,
++    downloadDocument: isStaff ? api.downloadStaffDentalDocument : api.downloadDentistDentalDocument,
+     reviewDocument: isStaff ? api.reviewStaffMedicalDocument : api.reviewDentistMedicalDocument,
++    reviewRetention: isStaff ? api.reviewStaffDocumentRetention : api.reviewDentistDocumentRetention,
+     chart: isStaff ? api.getStaffDentalChart : api.getDentistDentalChart,
+     reviewVisit: isStaff ? api.reviewStaffQueueVisit : api.reviewDentistQueueVisit,
+     payments: isStaff ? api.getStaffPatientPayments : null,
+-    listXrays: isStaff ? api.getStaffXrays : null,
+-    uploadXray: isStaff ? api.uploadStaffXray : null,
+-    viewXray: isStaff ? api.viewStaffXray : null,
+-    downloadXray: isStaff ? api.downloadStaffXray : null,
++    listXrays: isStaff ? api.getStaffXrays : api.getDentistPatientXrays,
++    uploadDocument: isStaff ? api.uploadStaffDentalDocument : api.uploadDentistDentalDocument,
++    viewXray: isStaff ? api.viewStaffXray : api.viewStaffDentalDocument,
++    downloadXray: isStaff ? api.downloadStaffXray : api.downloadStaffDentalDocument,
+   };
+   const navigate = useNavigate();
+   const { patientId } = useParams();
+@@ -499,7 +521,15 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+   const [payments, setPayments] = useState([]);
+   const [xrays, setXrays] = useState([]);
+   const [xrayBusy, setXrayBusy] = useState(false);
++  const [uploadCategory, setUploadCategory] = useState("supporting");
++  const [uploadNotes, setUploadNotes] = useState("");
+   const xrayInputRef = useRef(null);
++  const documentsMenuItem = {
++    id: "documents",
++    title: "Dental Documents",
++    description: "View and upload dental documents for this patient",
++    icon: ScanLine,
++  };
+   const recordMenu = isStaff
+     ? [
+         ...RECORD_MENU,
+@@ -509,14 +539,9 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+           description: "View amount, date, and status from clinic billing",
+           icon: Banknote,
+         },
+-        {
+-          id: "xrays",
+-          title: "X-rays",
+-          description: "Upload and review X-ray files for this patient",
+-          icon: ScanLine,
+-        },
++        documentsMenuItem,
+       ]
+-    : RECORD_MENU;
++    : [...RECORD_MENU, documentsMenuItem];
+ 
+   const load = useCallback(async (options = {}) => {
+     try {
+@@ -601,10 +626,34 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+     try {
+       const documents = await recordsApi.documents(recordId, { silent: true });
+       setMedicalDocuments(documents.documents || []);
+-      setMedicalDocumentsMessage(documents.message || documents.disclaimer || "");
++      setMedicalDocumentsMessage(documents.policy || documents.message || documents.disclaimer || "");
++      setXrays([]);
+     } catch {
+-      setMedicalDocuments([]);
+-      setMedicalDocumentsMessage("");
++      let bookingDocs = [];
++      let clinicXrays = [];
++      try {
++        const documents = await recordsApi.legacyDocuments(recordId, { silent: true });
++        bookingDocs = documents.documents || [];
++        setMedicalDocumentsMessage(documents.message || documents.disclaimer || "");
++      } catch {
++        bookingDocs = [];
++      }
++      try {
++        const xrayResponse = await recordsApi.listXrays(recordId, { silent: true });
++        clinicXrays = (xrayResponse.xrays || []).map((row) => ({
++          ...row,
++          filename: row.filename || row.name,
++          category: row.category || "X-Ray",
++          sourceBadge: "Uploaded by Clinic",
++        }));
++      } catch {
++        clinicXrays = [];
++      }
++      const merged = [...bookingDocs, ...clinicXrays].filter(
++        (row, index, list) => list.findIndex((item) => String(item.id) === String(row.id)) === index
++      );
++      setMedicalDocuments(merged);
++      setXrays(clinicXrays);
+     }
+     if (isStaff && recordsApi.payments) {
+       try {
+@@ -616,16 +665,6 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+     } else {
+       setPayments([]);
+     }
+-    if (isStaff && recordsApi.listXrays) {
+-      try {
+-        const xrayResponse = await recordsApi.listXrays(recordId, { silent: true });
+-        setXrays(xrayResponse.xrays || []);
+-      } catch {
+-        setXrays([]);
+-      }
+-    } else {
+-      setXrays([]);
+-    }
+     return response;
+   }, []);
+ 
+@@ -702,15 +741,18 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+   async function uploadXray(event) {
+     const file = event.target.files?.[0];
+     event.target.value = "";
+-    if (!file || !detail?.patient?.id || !recordsApi.uploadXray) return;
++    if (!file || !detail?.patient?.id || !recordsApi.uploadDocument) return;
+     setXrayBusy(true);
+     setError("");
+     setSuccess("");
+     try {
+-      const response = await recordsApi.uploadXray(detail.patient.id, file);
+-      setSuccess(response.message || "X-ray saved to this patient record.");
+-      const xrayResponse = await recordsApi.listXrays(detail.patient.id, { silent: true });
+-      setXrays(xrayResponse.xrays || []);
++      const response = await recordsApi.uploadDocument(detail.patient.id, file, {
++        category: uploadCategory,
++        notes: uploadNotes,
++      });
++      setSuccess(response.message || "Document saved to this patient record.");
++      setUploadNotes("");
++      await refreshPatientDetail(detail.patient.id, { silent: true });
+     } catch (uploadError) {
+       setError(uploadError.message);
+     } finally {
+@@ -1538,7 +1580,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+           </section>
+           ) : null}
+ 
+-          {recordSection === "clinical" ? (
++          {recordSection === "clinical" || recordSection === "documents" || recordSection === "xrays" ? (
+           <section className="glass-card profile-section">
+             <div className="card-heading">
+               <div>
+@@ -2130,14 +2172,26 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+ 
+           <section
+             ref={filesSectionRef}
+-            className={`glass-card dentist-medical-docs uploaded-files-folder ${
++            className={`glass-card dentist-medical-docs dentist-xray-section uploaded-files-folder ${
+               filesOpen ? "is-open" : ""
+             }`}
+           >
+-            <div className="card-heading uploaded-files-folder__heading">
+-              <div>
+-                <span className="eyebrow">Patient uploads</span>
+-                <h2>Dental Documents</h2>
++            <div className="dentist-xray-section__header uploaded-files-folder__heading">
++              <div className="dentist-xray-section__title">
++                <span className="dentist-xray-section__icon" aria-hidden="true">
++                  <ScanLine size={20} />
++                </span>
++                <div>
++                  <span className="eyebrow">Clinical records</span>
++                  <h2>
++                    Dental Documents
++                    {medicalDocuments.length ? (
++                      <span className="uploaded-files-count" aria-label={`${medicalDocuments.length} uploaded files`}>
++                        {medicalDocuments.length}
++                      </span>
++                    ) : null}
++                  </h2>
++                </div>
+               </div>
+               <button
+                 type="button"
+@@ -2148,53 +2202,77 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+                 <FolderOpen size={16} /> {filesOpen ? "Hide files" : "Open folder"}
+               </button>
+             </div>
++            <p className="muted-copy dentist-xray-section__hint">{RETENTION_POLICY_NOTE}</p>
+             {filesOpen ? (
+               <>
+-                <p className="muted-copy">
+-                  Files this patient uploaded while booking. The name is the description they entered.
+-                  Viewing a file does not automatically grant medical clearance.
+-                </p>
++                <div className="dentist-xray-section__actions dentist-document-upload">
++                  <label className="field">
++                    <span>Document type</span>
++                    <select value={uploadCategory} onChange={(event) => setUploadCategory(event.target.value)}>
++                      {DENTAL_UPLOAD_CATEGORIES.map((item) => (
++                        <option key={item.id} value={item.id}>
++                          {item.label}
++                        </option>
++                      ))}
++                    </select>
++                  </label>
++                  <label className="field">
++                    <span>Notes (optional)</span>
++                    <input
++                      type="text"
++                      value={uploadNotes}
++                      onChange={(event) => setUploadNotes(event.target.value)}
++                      placeholder="Label or notes for this file"
++                    />
++                  </label>
++                  <input
++                    ref={xrayInputRef}
++                    type="file"
++                    accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
++                    hidden
++                    onChange={uploadXray}
++                  />
++                  <button
++                    type="button"
++                    className="button button--primary button--compact"
++                    disabled={xrayBusy}
++                    onClick={() => xrayInputRef.current?.click()}
++                  >
++                    <Upload size={16} aria-hidden="true" />
++                    {xrayBusy ? "Uploading…" : "Upload document"}
++                  </button>
++                </div>
+                 {medicalDocuments.length ? (
+                   <div className="table-wrap">
+-                    <table className="data-table">
++                    <table className="data-table dentist-xray-list">
+                       <thead>
+                         <tr>
+-                          <th>Document</th>
+-                          <th>Filename</th>
++                          <th>File name</th>
++                          <th>Type</th>
++                          <th>Source</th>
+                           <th>Uploaded</th>
+-                          <th>Appointment</th>
+-                          <th>Status</th>
++                          <th>Retention review</th>
+                           <th>Actions</th>
+                         </tr>
+                       </thead>
+                       <tbody>
+                         {medicalDocuments.map((document) => (
+-                          <tr key={document.id}>
+-                            <td data-label="Document">
+-                              <strong>{document.name || document.category || "Uploaded file"}</strong>
+-                            </td>
+-                            <td data-label="Filename">{document.filename || "—"}</td>
+-                            <td data-label="Uploaded">
+-                              {document.uploadedAt
+-                                ? new Intl.DateTimeFormat("en-US", {
+-                                    dateStyle: "medium",
+-                                    timeStyle: "short",
+-                                  }).format(new Date(document.uploadedAt))
+-                                : "—"}
+-                            </td>
+-                            <td data-label="Appointment">
+-                              {document.appointment?.service
+-                                ? `${document.appointment.service}${
+-                                    document.appointment.date
+-                                      ? ` · ${formatDentistDate(document.appointment.date)}`
+-                                      : ""
+-                                  }`
+-                                : "Not linked"}
++                          <tr key={document.id} className="dentist-xray-file">
++                            <td data-label="File name">
++                              <strong className="dentist-xray-file__name">{document.filename || document.name || "Uploaded file"}</strong>
+                             </td>
+-                            <td className="status-text" data-label="Status">
+-                              {document.status === "reviewed"
+-                                ? `Reviewed${document.reviewedByName ? ` by ${document.reviewedByName}` : ""}`
+-                                : "Uploaded"}
++                            <td data-label="Type">{document.category || xrayFileType(document) || "Supporting Document"}</td>
++                            <td data-label="Source">{documentSourceBadge(document)}</td>
++                            <td data-label="Uploaded">{formatXrayUploaded(document)}</td>
++                            <td data-label="Retention review">
++                              <span>{document.retentionLabel || "Active"}</span>
++                              <p className="muted-copy dentist-xray-file__details">
++                                {document.retentionReviewAt
++                                  ? new Intl.DateTimeFormat("en-US", { dateStyle: "medium" }).format(
++                                      new Date(document.retentionReviewAt)
++                                    )
++                                  : "—"}
++                              </p>
+                             </td>
+                             <td data-label="Actions">
+                               <div className="dental-docs-actions">
+@@ -2212,33 +2290,61 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+                                 >
+                                   Download
+                                 </button>
+-                                {document.status !== "reviewed" ? (
+-                                  <button
+-                                    type="button"
+-                                    className="button button--secondary button--compact"
+-                                    disabled={medicalDocumentsBusy === document.id}
+-                                    onClick={async () => {
+-                                      setMedicalDocumentsBusy(document.id);
+-                                      try {
+-                                        const response = await recordsApi.reviewDocument(
+-                                          detail.patient.id,
+-                                          document.id
+-                                        );
+-                                        setMedicalDocuments((current) =>
+-                                          current.map((item) =>
+-                                            item.id === document.id ? response.document : item
+-                                          )
+-                                        );
+-                                        setSuccess(response.message);
+-                                      } catch (reviewError) {
+-                                        setError(reviewError.message);
+-                                      } finally {
+-                                        setMedicalDocumentsBusy("");
+-                                      }
+-                                    }}
+-                                  >
+-                                    Mark reviewed
+-                                  </button>
++                                {document.retentionStatus === "pending_review" ? (
++                                  <>
++                                    <button
++                                      type="button"
++                                      className="button button--secondary button--compact"
++                                      disabled={medicalDocumentsBusy === document.id}
++                                      onClick={async () => {
++                                        setMedicalDocumentsBusy(document.id);
++                                        try {
++                                          const response = await recordsApi.reviewRetention(
++                                            detail.patient.id,
++                                            document.id,
++                                            "retain"
++                                          );
++                                          setMedicalDocuments((current) =>
++                                            current.map((item) =>
++                                              item.id === document.id ? response.document : item
++                                            )
++                                          );
++                                          setSuccess(response.message);
++                                        } catch (reviewError) {
++                                          setError(reviewError.message);
++                                        } finally {
++                                          setMedicalDocumentsBusy("");
++                                        }
++                                      }}
++                                    >
++                                      Keep (Retain)
++                                    </button>
++                                    <button
++                                      type="button"
++                                      className="button button--danger button--compact"
++                                      disabled={medicalDocumentsBusy === document.id}
++                                      onClick={async () => {
++                                        setMedicalDocumentsBusy(document.id);
++                                        try {
++                                          await recordsApi.reviewRetention(
++                                            detail.patient.id,
++                                            document.id,
++                                            "delete"
++                                          );
++                                          setMedicalDocuments((current) =>
++                                            current.filter((item) => item.id !== document.id)
++                                          );
++                                          setSuccess("Document deleted after 5-year review.");
++                                        } catch (reviewError) {
++                                          setError(reviewError.message);
++                                        } finally {
++                                          setMedicalDocumentsBusy("");
++                                        }
++                                      }}
++                                    >
++                                      Delete
++                                    </button>
++                                  </>
+                                 ) : null}
+                               </div>
+                             </td>
+@@ -2248,16 +2354,20 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+                     </table>
+                   </div>
+                 ) : (
+-                  <p className="muted-copy">
+-                    {medicalDocumentsMessage || "No dental documents have been uploaded for this patient."}
+-                  </p>
++                  <div className="dentist-xray-empty">
++                    <span className="dentist-xray-empty__icon" aria-hidden="true">
++                      <ScanLine size={22} />
++                    </span>
++                    <h3>No dental documents on this record</h3>
++                    <p>Upload a PDF, JPG, PNG, or WEBP file, including existing X-rays, to keep it with this patient.</p>
++                  </div>
+                 )}
+               </>
+             ) : (
+               <p className="muted-copy uploaded-files-folder__hint">
+                 {medicalDocuments.length
+                   ? `${medicalDocuments.length} file${medicalDocuments.length === 1 ? "" : "s"} on file. Open the folder to review.`
+-                  : "Open the folder to review files this patient uploaded with a booking."}
++                  : "Open the folder to review booking uploads and clinic files on this patient record."}
+               </p>
+             )}
+           </section>
+@@ -2321,100 +2431,6 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+             </section>
+           ) : null}
+ 
+-          {isStaff && (recordSection === "xrays" || recordSection === "clinical") ? (
+-            <section className="glass-card profile-section dentist-xray-section">
+-              <div className="dentist-xray-section__header">
+-                <div className="dentist-xray-section__title">
+-                  <span className="dentist-xray-section__icon" aria-hidden="true">
+-                    <ScanLine size={20} />
+-                  </span>
+-                  <div>
+-                    <span className="eyebrow">Imaging</span>
+-                    <h2>
+-                      X-rays
+-                      {xrays.length ? (
+-                        <span className="uploaded-files-count" aria-label={`${xrays.length} uploaded files`}>
+-                          {xrays.length}
+-                        </span>
+-                      ) : null}
+-                    </h2>
+-                    <p className="muted-copy dentist-xray-section__hint">
+-                      PDF, JPG, PNG, or WEBP. Files stay on this patient record after reload.
+-                    </p>
+-                  </div>
+-                </div>
+-                <div className="dentist-xray-section__actions">
+-                  <input
+-                    ref={xrayInputRef}
+-                    type="file"
+-                    accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
+-                    hidden
+-                    onChange={uploadXray}
+-                  />
+-                  <button
+-                    type="button"
+-                    className="button button--primary button--compact"
+-                    disabled={xrayBusy}
+-                    onClick={() => xrayInputRef.current?.click()}
+-                  >
+-                    <Upload size={16} aria-hidden="true" />
+-                    {xrayBusy ? "Uploading…" : "Upload X-ray"}
+-                  </button>
+-                </div>
+-              </div>
+-              {xrays.length ? (
+-                <ul className="dentist-xray-list">
+-                  {xrays.map((document) => {
+-                    const typeLabel = xrayFileType(document);
+-                    return (
+-                      <li key={document.id} className="dentist-xray-file">
+-                        <div className="dentist-xray-file__meta">
+-                          <strong className="dentist-xray-file__name">{document.name || "X-ray"}</strong>
+-                          <p className="dentist-xray-file__details">
+-                            {typeLabel ? <span>{typeLabel}</span> : null}
+-                            <span>{formatXrayUploaded(document)}</span>
+-                          </p>
+-                        </div>
+-                        <div className="dental-docs-actions">
+-                          <button
+-                            type="button"
+-                            className="button button--primary button--compact"
+-                            onClick={() => viewXray(document)}
+-                          >
+-                            View
+-                          </button>
+-                          <button
+-                            type="button"
+-                            className="button button--secondary button--compact"
+-                            onClick={() => downloadXray(document)}
+-                          >
+-                            Download
+-                          </button>
+-                        </div>
+-                      </li>
+-                    );
+-                  })}
+-                </ul>
+-              ) : (
+-                <div className="dentist-xray-empty">
+-                  <span className="dentist-xray-empty__icon" aria-hidden="true">
+-                    <ScanLine size={22} />
+-                  </span>
+-                  <h3>No X-rays on this record</h3>
+-                  <p>Upload a PDF, JPG, PNG, or WEBP file to keep it with this patient.</p>
+-                  <button
+-                    type="button"
+-                    className="button button--primary button--compact"
+-                    disabled={xrayBusy}
+-                    onClick={() => xrayInputRef.current?.click()}
+-                  >
+-                    <Upload size={16} aria-hidden="true" />
+-                    {xrayBusy ? "Uploading…" : "Upload X-ray"}
+-                  </button>
+-                </div>
+-              )}
+-            </section>
+-          ) : null}
+         </div>
+       ) : null}
+ 
+diff --git a/frontend/src/pages/branchPatientRecords.test.js b/frontend/src/pages/branchPatientRecords.test.js
+index af07066..853fa33 100644
+--- a/frontend/src/pages/branchPatientRecords.test.js
++++ b/frontend/src/pages/branchPatientRecords.test.js
+@@ -20,10 +20,13 @@ test("patient record screens clear cached rows when the assigned branch changes"
+   assert.match(dentist, /dentist-xray-section/);
+   assert.match(dentist, /dentist-xray-list/);
+   assert.match(dentist, /dentist-xray-empty/);
+-  assert.match(dentist, /No X-rays on this record/);
+-  assert.match(dentist, /uploadStaffXray/);
+-  assert.match(dentist, /viewXray/);
+-  assert.match(dentist, /downloadXray/);
++  assert.match(dentist, /No dental documents on this record/);
++  assert.match(dentist, /Dental Documents/);
++  assert.match(dentist, /Uploaded by Patient \(Booking\)/);
++  assert.match(dentist, /uploadDocument/);
++  assert.match(dentist, /viewDentalDocument/);
++  assert.match(dentist, /downloadDentalDocument/);
++  assert.match(dentist, /Keep \(Retain\)/);
+   assert.doesNotMatch(staffLayout, /\/dentist\/patient-records/);
+   assert.doesNotMatch(staffLayout, /Request Record Access/);
+   assert.doesNotMatch(staffLayout, /\/dentist\/dashboard/);
+-- 
+2.56.1.windows.1
+
