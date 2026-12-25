@@ -1,0 +1,905 @@
+diff --git a/backend/migrations/066_queue_eod_schema_idempotent.sql b/backend/migrations/066_queue_eod_schema_idempotent.sql
+new file mode 100644
+index 0000000..eacc7c2
+--- /dev/null
++++ b/backend/migrations/066_queue_eod_schema_idempotent.sql
+@@ -0,0 +1,88 @@
++-- Idempotent production-safe end-of-day schema (final state of 062 + 063 + 064).
++-- Safe to run on every Render boot. Do not re-apply 062's intermediate CHECK:
++-- that CHECK omitted called/cancelled and fails once those statuses exist.
++-- Apply: npm run migrate:queue-day-closure
++
++ALTER TABLE patient_portal_queue_entries
++  ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ;
++
++ALTER TABLE patient_portal_queue_entries
++  ADD COLUMN IF NOT EXISTS closed_operating_date DATE;
++
++ALTER TABLE patient_portal_queue_entries
++  ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;
++
++ALTER TABLE patient_portal_queue_entries
++  ADD COLUMN IF NOT EXISTS called_at TIMESTAMPTZ;
++
++ALTER TABLE patient_portal_queue_entries
++  ADD COLUMN IF NOT EXISTS closure_from_status TEXT;
++
++ALTER TABLE patient_portal_queue_entries
++  ADD COLUMN IF NOT EXISTS reviewed_by TEXT;
++
++ALTER TABLE patient_portal_queue_entries
++  ADD COLUMN IF NOT EXISTS review_outcome TEXT;
++
++CREATE TABLE IF NOT EXISTS clinic_queue_day_closures (
++  id BIGSERIAL PRIMARY KEY,
++  branch_id BIGINT NOT NULL REFERENCES clinic_branches (id),
++  operating_date DATE NOT NULL,
++  closed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
++  updated_count INTEGER NOT NULL DEFAULT 0,
++  UNIQUE (branch_id, operating_date)
++);
++
++CREATE INDEX IF NOT EXISTS clinic_queue_day_closures_date_idx
++  ON clinic_queue_day_closures (operating_date DESC, branch_id);
++
++CREATE TABLE IF NOT EXISTS patient_portal_queue_status_events (
++  id BIGSERIAL PRIMARY KEY,
++  queue_entry_id BIGINT NOT NULL REFERENCES patient_portal_queue_entries (id) ON DELETE CASCADE,
++  from_status TEXT,
++  to_status TEXT NOT NULL,
++  actor_id TEXT,
++  actor_role TEXT,
++  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
++);
++
++CREATE INDEX IF NOT EXISTS patient_portal_queue_status_events_queue_idx
++  ON patient_portal_queue_status_events (queue_entry_id, created_at DESC);
++
++ALTER TABLE patient_portal_queue_entries
++  DROP CONSTRAINT IF EXISTS patient_portal_queue_entries_status_check;
++
++ALTER TABLE patient_portal_queue_entries
++  ADD CONSTRAINT patient_portal_queue_entries_status_check
++    CHECK (status IN (
++      'checked_in',
++      'waiting',
++      'preparing',
++      'called',
++      'dentist',
++      'completed',
++      'cancelled',
++      'no_show',
++      'not_served',
++      'needs_review'
++    ));
++
++DROP INDEX IF EXISTS patient_portal_queue_entries_active_appointment_uidx;
++
++CREATE UNIQUE INDEX IF NOT EXISTS patient_portal_queue_entries_active_appointment_uidx
++  ON patient_portal_queue_entries (appointment_id)
++  WHERE appointment_id IS NOT NULL
++    AND status NOT IN ('completed', 'cancelled', 'no_show', 'not_served', 'needs_review');
++
++CREATE INDEX IF NOT EXISTS patient_portal_queue_entries_needs_review_idx
++  ON patient_portal_queue_entries (branch_id, user_id, checked_in_at DESC)
++  WHERE status = 'needs_review';
++
++CREATE INDEX IF NOT EXISTS patient_portal_queue_entries_needs_review_open_idx
++  ON patient_portal_queue_entries (branch_id, checked_in_at DESC)
++  WHERE status = 'needs_review';
++
++UPDATE patient_portal_queue_entries
++SET called_at = COALESCE(called_at, updated_at)
++WHERE called_at IS NULL
++  AND status IN ('called', 'preparing', 'dentist', 'needs_review');
+diff --git a/backend/package.json b/backend/package.json
+index 06125f2..cac183c 100644
+--- a/backend/package.json
++++ b/backend/package.json
+@@ -6,7 +6,7 @@
+   "scripts": {
+     "start": "node scripts/run-start.js",
+     "start:backend": "node scripts/run-start.js",
+-    "start:prod": "node server.js",
++    "start:prod": "node scripts/migrate-queue-day-closure.js && node server.js",
+     "test": "node --test",
+     "migrate:users": "node scripts/migrate-users.js",
+     "migrate:otp": "node scripts/migrate-otp.js",
+@@ -66,6 +66,8 @@
+     "migrate:hmo-verification:rollback": "node scripts/migrate-hmo-verification.js --rollback",
+     "migrate:queue-day-closure": "node scripts/migrate-queue-day-closure.js",
+     "migrate:queue-day-closure:rollback": "node scripts/migrate-queue-day-closure.js --rollback",
++    "backfill:queue-day-closure": "node scripts/backfill-queue-day-closure-history.js --dry-run",
++    "backfill:queue-day-closure:apply": "node scripts/backfill-queue-day-closure-history.js --apply",
+     "migrate:appointment-booking-services": "node scripts/migrate-appointment-booking-services.js",
+     "migrate:appointment-booking-services:rollback": "node scripts/migrate-appointment-booking-services.js --rollback",
+     "migrate:queue-sms-called-approaching": "node scripts/migrate-queue-sms-called-approaching.js",
+diff --git a/backend/scripts/backfill-queue-day-closure-history.js b/backend/scripts/backfill-queue-day-closure-history.js
+new file mode 100644
+index 0000000..eaabb87
+--- /dev/null
++++ b/backend/scripts/backfill-queue-day-closure-history.js
+@@ -0,0 +1,48 @@
++"use strict";
++
++// One-time catch-up for open queue tickets older than the recurring 14-day EOD window.
++// Default is --dry-run (no writes). Pass --apply to close tickets.
++// Recurring LOOKBACK_DAYS stays 14.
++
++const db = require("../db");
++const { backfillHistoricalQueueDays, LOOKBACK_DAYS } = require("../services/queueDayClosure");
++
++function printPreview(result) {
++  const counts = result.dryRun
++    ? result
++    : { ...result.before, today: result.today, timezone: result.timezone };
++  console.log(`Clinic date ${result.today} (${result.timezone}). Recurring LOOKBACK_DAYS remains ${LOOKBACK_DAYS}.`);
++  console.log(`Historical open tickets before today: ${counts.eligibleOpen ?? result.before?.eligibleOpen}`);
++  console.log("By current status:", JSON.stringify(counts.byCurrentStatus || result.before?.byCurrentStatus || {}));
++  console.log(
++    `Proposed: cancel ${counts.proposedCancel ?? result.before?.proposedCancel} (Waiting/Called), needs_review ${
++      counts.proposedNeedsReview ?? result.before?.proposedNeedsReview
++    } (In Treatment).`
++  );
++}
++
++async function main() {
++  const apply = process.argv.includes("--apply");
++  if (process.argv.includes("--dry-run") && apply) {
++    throw new Error("Pass only one of --dry-run or --apply.");
++  }
++  const result = await backfillHistoricalQueueDays(db, new Date(), { dryRun: !apply });
++  printPreview(result);
++  if (result.dryRun) {
++    console.log("Dry-run only. Re-run with --apply after npm run migrate:queue-day-closure.");
++    return result;
++  }
++  console.log(`Applied. Queue rows updated: ${result.closed}. Remaining historical open: ${result.remainingOpen}.`);
++  return result;
++}
++
++if (require.main === module) {
++  main()
++    .then(() => process.exit(0))
++    .catch((error) => {
++      console.error("Queue day closure history backfill failed:", error.message);
++      process.exit(1);
++    });
++}
++
++module.exports = { main };
+diff --git a/backend/scripts/migrate-queue-day-closure.js b/backend/scripts/migrate-queue-day-closure.js
+index 3e51a0f..a46be6a 100644
+--- a/backend/scripts/migrate-queue-day-closure.js
++++ b/backend/scripts/migrate-queue-day-closure.js
+@@ -3,15 +3,13 @@
+ const fs = require("fs");
+ const path = require("path");
+ const db = require("../db");
++const { applyQueueDayClosureSchema } = require("../services/queueDayClosure");
+ 
+ async function migrate() {
+-  const files = ["062_queue_day_closure.sql", "063_queue_eod_cancelled.sql", "064_queue_called_review.sql"];
+-  for (const name of files) {
+-    await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", name), "utf8"));
+-    console.log(`Applied migrations/${name}`);
+-  }
++  const result = await applyQueueDayClosureSchema(db);
++  console.log(`Applied migrations/${result.file} (idempotent 062+063+064 final state).`);
+   console.log(
+-    "At 6:00 PM Asia/Manila, never-called Waiting visits cancel; Called and In Treatment go to dentist review."
++    "At 6:00 PM Asia/Manila, leftover Waiting and Called visits cancel; leftover In Treatment goes to dentist review."
+   );
+ }
+ 
+diff --git a/backend/scripts/preview-eod-called-review.js b/backend/scripts/preview-eod-called-review.js
+index 379d277..21518b6 100644
+--- a/backend/scripts/preview-eod-called-review.js
++++ b/backend/scripts/preview-eod-called-review.js
+@@ -1,8 +1,8 @@
+ "use strict";
+ 
+ // Preview-only. Does not write. Do not run against the live database from an agent.
+-// Eligible unresolved visits: still open after the visit date, Called / In Treatment /
+-// or Waiting with call evidence. Cancelled and Completed rows are listed as skipped.
++// Eligible unresolved visits: still open after the visit date. Waiting and Called
++// cancel; In Treatment (or chair-started) goes to dentist review.
+ 
+ const clinicSchedule = require("../services/clinicSchedule");
+ 
+@@ -11,19 +11,12 @@ const ELIGIBLE_SQL = `
+     queue.id,
+     queue.token,
+     queue.status,
+-    queue.called_at,
+     queue.serving_started_at,
+     queue.branch_id,
+     (queue.checked_in_at AT TIME ZONE $1)::date AS visit_date,
+     CASE
+-      WHEN queue.status IN ('called', 'preparing', 'dentist') THEN 'needs_review'
+-      WHEN queue.called_at IS NOT NULL OR queue.serving_started_at IS NOT NULL THEN 'needs_review'
+-      WHEN EXISTS (
+-        SELECT 1 FROM patient_portal_queue_status_events ev
+-        WHERE ev.queue_entry_id = queue.id
+-          AND ev.to_status IN ('called', 'preparing', 'dentist')
+-      ) THEN 'needs_review'
+-      WHEN queue.status IN ('checked_in', 'waiting') THEN 'cancelled'
++      WHEN queue.status = 'dentist' OR queue.serving_started_at IS NOT NULL THEN 'needs_review'
++      WHEN queue.status IN ('checked_in', 'waiting', 'preparing', 'called') THEN 'cancelled'
+       ELSE NULL
+     END AS proposed_status
+   FROM patient_portal_queue_entries AS queue
+@@ -46,7 +39,7 @@ async function previewEligibleUnresolvedVisits(db, now = new Date()) {
+     proposedCancelNeverCalled: cancel.length,
+     rows: result.rows,
+     skippedPolicy:
+-      "Do not reopen cancelled or completed visits. Apply only to still-open Called, In Treatment, or previously-called Waiting rows.",
++      "Do not reopen cancelled or completed visits. Waiting and Called cancel; In Treatment needs dentist review.",
+   };
+ }
+ 
+diff --git a/backend/server.js b/backend/server.js
+index 63b716c..7dd170a 100644
+--- a/backend/server.js
++++ b/backend/server.js
+@@ -325,7 +325,7 @@ const documentSyncCleanupJob = createDocumentSyncCleanupJob({
+ });
+ const backupScheduleJob = createBackupScheduleJob({ db });
+ const unproceededAppointmentJob = createUnproceededAppointmentCancelJob({ db });
+-const { createQueueDayClosureJob } = require("./services/queueDayClosure");
++const { applyQueueDayClosureSchema, createQueueDayClosureJob } = require("./services/queueDayClosure");
+ const queueDayClosureJob = createQueueDayClosureJob({ db });
+ const queueSmsJob = clinicSms.createQueueSmsJob();
+ 
+@@ -388,8 +388,15 @@ if (require.main === module) {
+     documentSyncCleanupJob.start();
+     backupScheduleJob.start();
+     unproceededAppointmentJob.start();
+-    queueDayClosureJob.start();
+     queueSmsJob.start();
++    applyQueueDayClosureSchema(db)
++      .then((result) => {
++        console.log(`Queue day closure schema ready (${result.file}).`);
++        queueDayClosureJob.start();
++      })
++      .catch((error) => {
++        console.error("Queue day closure schema apply failed:", error.message);
++      });
+     applyPrescriptionSchema(db)
+       .then(() => applyPrescriptionBranchSchema(db))
+       .then(() => console.log("Prescription tables ready (CREATE IF NOT EXISTS)."))
+diff --git a/backend/services/queueDayClosure.js b/backend/services/queueDayClosure.js
+index 4714c5b..ff37e4e 100644
+--- a/backend/services/queueDayClosure.js
++++ b/backend/services/queueDayClosure.js
+@@ -48,10 +48,9 @@ function isClosingDue(isoDate, hours, now = new Date()) {
+ }
+ 
+ async function applyQueueDayClosureSchema(db) {
+-  for (const name of ["062_queue_day_closure.sql", "063_queue_eod_cancelled.sql", "064_queue_called_review.sql"]) {
+-    await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", name), "utf8"));
+-  }
+-  return { file: "064_queue_called_review.sql" };
++  const file = "066_queue_eod_schema_idempotent.sql";
++  await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", file), "utf8"));
++  return { file };
+ }
+ 
+ async function listCloseableBranches(db) {
+@@ -118,17 +117,10 @@ async function closeBranchOperatingDate(client, { branchId, operatingDate, now =
+      )
+      UPDATE patient_portal_queue_entries AS queue
+      SET status = CASE
+-           WHEN closing.previous_status IN ('called', 'preparing', 'dentist')
+-             OR closing.called_at IS NOT NULL
++           WHEN closing.previous_status = 'dentist'
+              OR closing.serving_started_at IS NOT NULL
+-             OR EXISTS (
+-               SELECT 1
+-               FROM patient_portal_queue_status_events AS ev
+-               WHERE ev.queue_entry_id = closing.id
+-                 AND ev.to_status IN ('called', 'preparing', 'dentist')
+-             )
+            THEN 'needs_review'
+-           WHEN closing.previous_status IN ('checked_in', 'waiting') THEN 'cancelled'
++           WHEN closing.previous_status IN ('checked_in', 'waiting', 'preparing', 'called') THEN 'cancelled'
+            ELSE queue.status
+          END,
+          closure_from_status = COALESCE(queue.closure_from_status, closing.previous_status),
+@@ -142,7 +134,23 @@ async function closeBranchOperatingDate(client, { branchId, operatingDate, now =
+     [branchId, tz, operatingDate]
+   );
+ 
+-  const cancelledAppointmentIds = updated.rows
++  const leftoverCalled = await client.query(
++    `UPDATE patient_portal_queue_entries AS queue
++     SET status = 'cancelled',
++         review_outcome = NULL,
++         updated_at = CURRENT_TIMESTAMP
++     WHERE queue.branch_id = $1
++       AND queue.closed_operating_date = $2::date
++       AND queue.status = 'needs_review'
++       AND queue.reviewed_at IS NULL
++       AND queue.serving_started_at IS NULL
++       AND COALESCE(queue.closure_from_status, '') IN ('checked_in', 'waiting', 'preparing', 'called')
++     RETURNING queue.id, queue.token, queue.status, queue.appointment_id, queue.closure_from_status AS previous_status, queue.user_id`,
++    [branchId, operatingDate]
++  );
++
++  const closedRows = [...updated.rows, ...leftoverCalled.rows];
++  const cancelledAppointmentIds = closedRows
+     .filter((row) => row.status === "cancelled" && row.appointment_id)
+     .map((row) => row.appointment_id);
+   await cancelLinkedAppointments(client, {
+@@ -152,23 +160,23 @@ async function closeBranchOperatingDate(client, { branchId, operatingDate, now =
+     cancelledBy: "system",
+   });
+ 
+-  if (updated.rowCount) {
++  if (closedRows.length) {
+     await client.query(
+       `UPDATE clinic_queue_day_closures
+        SET updated_count = updated_count + $3,
+            closed_at = CURRENT_TIMESTAMP
+        WHERE branch_id = $1
+          AND operating_date = $2::date`,
+-      [branchId, operatingDate, updated.rowCount]
++      [branchId, operatingDate, closedRows.length]
+     );
+   }
+ 
+-  for (const row of updated.rows) {
++  for (const row of closedRows) {
+     const fromStatus = row.previous_status;
+     const detail =
+       row.status === "cancelled"
+         ? `Automatic 6:00 PM Asia/Manila end-of-day cancel on ${operatingDate}. Status ${fromStatus} → cancelled. ${END_OF_DAY_CANCEL_NOTE}. Check-in timestamp unchanged.`
+-        : `Automatic 6:00 PM Asia/Manila end-of-day review on ${operatingDate}. Status ${fromStatus} → ${row.status}. Called or In Treatment encounters need dentist review. Check-in timestamp unchanged.`;
++        : `Automatic 6:00 PM Asia/Manila end-of-day review on ${operatingDate}. Status ${fromStatus} → ${row.status}. In Treatment encounters need dentist review. Check-in timestamp unchanged.`;
+     await writeAdminAudit(client, {
+       ...SYSTEM_ACTOR,
+       action: "queue_day_closure",
+@@ -183,8 +191,8 @@ async function closeBranchOperatingDate(client, { branchId, operatingDate, now =
+   return {
+     branchId,
+     operatingDate,
+-    updated: updated.rowCount,
+-    ids: updated.rows.map((row) => Number(row.id)),
++    updated: closedRows.length,
++    ids: closedRows.map((row) => Number(row.id)),
+     dueAt: now.toISOString(),
+   };
+ }
+@@ -230,6 +238,101 @@ async function closeDueQueueDays(db, now = new Date(), { lookbackDays = LOOKBACK
+   };
+ }
+ 
++const HISTORICAL_OPEN_SQL = `
++  SELECT
++    queue.id,
++    queue.token,
++    queue.status,
++    queue.branch_id,
++    queue.appointment_id,
++    queue.serving_started_at,
++    ((queue.checked_in_at AT TIME ZONE $1)::date)::text AS visit_date,
++    CASE
++      WHEN queue.status = 'dentist' OR queue.serving_started_at IS NOT NULL THEN 'needs_review'
++      WHEN queue.status IN ('checked_in', 'waiting', 'preparing', 'called') THEN 'cancelled'
++      ELSE NULL
++    END AS proposed_status
++  FROM patient_portal_queue_entries AS queue
++  WHERE queue.status IN ('checked_in', 'waiting', 'preparing', 'called', 'dentist')
++    AND (queue.checked_in_at AT TIME ZONE $1)::date < $2::date
++  ORDER BY visit_date, queue.id
++`;
++
++function summarizeHistoricalPreview(rows) {
++  const byStatus = {};
++  const byProposed = { cancelled: 0, needs_review: 0 };
++  for (const row of rows) {
++    const status = String(row.status || "");
++    byStatus[status] = (byStatus[status] || 0) + 1;
++    const proposed = String(row.proposed_status || "");
++    if (proposed === "cancelled" || proposed === "needs_review") {
++      byProposed[proposed] += 1;
++    }
++  }
++  return {
++    eligibleOpen: rows.length,
++    byCurrentStatus: byStatus,
++    proposedCancel: byProposed.cancelled,
++    proposedNeedsReview: byProposed.needs_review,
++  };
++}
++
++async function previewHistoricalOpenQueue(db, now = new Date()) {
++  const tz = process.env.CLINIC_TIMEZONE || "Asia/Manila";
++  const today = clinicSchedule.clinicTodayYmd(now);
++  const result = await db.query(HISTORICAL_OPEN_SQL, [tz, today]);
++  return {
++    today,
++    timezone: tz,
++    lookbackDaysUnchanged: LOOKBACK_DAYS,
++    rows: result.rows,
++    ...summarizeHistoricalPreview(result.rows),
++  };
++}
++
++async function backfillHistoricalQueueDays(db, now = new Date(), { dryRun = true } = {}) {
++  const preview = await previewHistoricalOpenQueue(db, now);
++  if (dryRun) {
++    return { dryRun: true, closed: 0, results: [], ...preview };
++  }
++
++  const dates = [...new Set(preview.rows.map((row) => String(row.visit_date).slice(0, 10)))].sort();
++  const branches = await listCloseableBranches(db);
++  const results = [];
++  for (const branchId of branches) {
++    const client = await db.connect();
++    try {
++      await client.query("BEGIN");
++      await client.query("SELECT pg_advisory_xact_lock($1, $2)", [ADVISORY_LOCK_NS, branchId]);
++      for (const operatingDate of dates) {
++        results.push(await closeBranchOperatingDate(client, { branchId, operatingDate, now }));
++      }
++      await client.query("COMMIT");
++    } catch (error) {
++      try {
++        await client.query("ROLLBACK");
++      } catch {
++        // ignore
++      }
++      throw error;
++    } finally {
++      client.release();
++    }
++  }
++
++  const after = await previewHistoricalOpenQueue(db, now);
++  return {
++    dryRun: false,
++    closed: results.reduce((sum, row) => sum + row.updated, 0),
++    results,
++    before: summarizeHistoricalPreview(preview.rows),
++    remainingOpen: after.eligibleOpen,
++    today: preview.today,
++    timezone: preview.timezone,
++    lookbackDaysUnchanged: LOOKBACK_DAYS,
++  };
++}
++
+ function reviewOutcomeStatus(outcome) {
+   const key = String(outcome || "").toLowerCase();
+   if (key === "completed" || key === "complete") return "completed";
+@@ -318,7 +421,7 @@ async function finalizeNeedsReviewVisit(
+     }
+ 
+     if (nextStatus === "completed") {
+-      const treatments = await clinicalPatients.listTreatmentsForVisit(client, {
++      const treatments = await clinicalPatients.listTreatmentsForVisit(db, {
+         queueEntryId: queueId,
+         appointmentId: row.appointment_id || null,
+       });
+@@ -485,6 +588,8 @@ module.exports = {
+   applyQueueDayClosureSchema,
+   closeDueQueueDays,
+   closeBranchOperatingDate,
++  previewHistoricalOpenQueue,
++  backfillHistoricalQueueDays,
+   finalizeNeedsReviewVisit,
+   createQueueDayClosureJob,
+ };
+diff --git a/backend/services/queueStatuses.js b/backend/services/queueStatuses.js
+index 69b2652..4878626 100644
+--- a/backend/services/queueStatuses.js
++++ b/backend/services/queueStatuses.js
+@@ -29,12 +29,14 @@ function isReviewableQueueStatus(status) {
+   return key === "needs_review" || ACTIVE_QUEUE_STATUSES.includes(key);
+ }
+ 
+-function closedDayTargetStatus(status, { wasCalled = false } = {}) {
++function closedDayTargetStatus(status, { servingStarted = false } = {}) {
+   const key = normalizeQueueStatus(status);
+   if (key === "completed") return "completed";
+   if (key === "cancelled") return "cancelled";
+-  if (key === "dentist" || key === "called" || key === "preparing" || wasCalled) return "needs_review";
+-  if (key === "checked_in" || key === "waiting") return "cancelled";
++  if (key === "dentist" || servingStarted) return "needs_review";
++  if (key === "checked_in" || key === "waiting" || key === "preparing" || key === "called") {
++    return "cancelled";
++  }
+   return null;
+ }
+ 
+diff --git a/backend/test/queueDayClosure.test.js b/backend/test/queueDayClosure.test.js
+index 5efa177..f7d30fd 100644
+--- a/backend/test/queueDayClosure.test.js
++++ b/backend/test/queueDayClosure.test.js
+@@ -44,6 +44,9 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
+     applyQueueDayClosureSchema,
+     closeDueQueueDays,
+     closeBranchOperatingDate,
++    previewHistoricalOpenQueue,
++    backfillHistoricalQueueDays,
++    LOOKBACK_DAYS,
+     finalizeNeedsReviewVisit,
+     END_OF_DAY_CANCEL_REASON,
+   } = require("../services/queueDayClosure");
+@@ -80,6 +83,8 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
+     ALTER TABLE patient_portal_queue_entries ADD COLUMN IF NOT EXISTS check_in_method TEXT;
+     ALTER TABLE patient_portal_queue_entries ADD COLUMN IF NOT EXISTS branch_id BIGINT;
+     ALTER TABLE clinic_patient_treatments ADD COLUMN IF NOT EXISTS queue_entry_id BIGINT;
++    ALTER TABLE clinic_patient_treatments ADD COLUMN IF NOT EXISTS visit_sequence INTEGER;
++    ALTER TABLE clinic_patient_treatments ADD COLUMN IF NOT EXISTS appointment_id BIGINT;
+     ALTER TABLE patient_portal_appointments ADD COLUMN IF NOT EXISTS branch_id BIGINT;
+     ALTER TABLE clinic_patient_records ADD COLUMN IF NOT EXISTS archived BOOLEAN DEFAULT FALSE;
+     CREATE TABLE IF NOT EXISTS clinic_daily_queue_counters (
+@@ -105,6 +110,18 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
+   await branchCheckIn.applyBranchCheckInSchema(db);
+   await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", "042_appointment_lifecycle.sql"), "utf8"));
+   await applyQueueDayClosureSchema(db);
++  await applyQueueDayClosureSchema(db);
++  const statusCheck = await db.query(
++    `SELECT pg_get_constraintdef(oid) AS def
++     FROM pg_constraint
++     WHERE conrelid = 'patient_portal_queue_entries'::regclass
++       AND conname = 'patient_portal_queue_entries_status_check'`
++  );
++  assert.match(statusCheck.rows[0].def, /needs_review/);
++  assert.match(statusCheck.rows[0].def, /cancelled/);
++  assert.match(statusCheck.rows[0].def, /called/);
++  const closures = await db.query(`SELECT to_regclass('public.clinic_queue_day_closures') AS name`);
++  assert.equal(closures.rows[0].name, "clinic_queue_day_closures");
+ 
+   const main = await db.query(`SELECT id FROM clinic_branches WHERE is_main`);
+   const other = await db.query(
+@@ -274,8 +291,8 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
+   );
+   const byId = Object.fromEntries(afterClose.rows.map((row) => [Number(row.id), row]));
+   assert.equal(byId[waiting.id].status, "cancelled");
+-  assert.equal(byId[called.id].status, "needs_review");
+-  assert.equal(byId[calledTicket.id].status, "needs_review");
++  assert.equal(byId[called.id].status, "cancelled");
++  assert.equal(byId[calledTicket.id].status, "cancelled");
+   assert.equal(byId[treating.id].status, "needs_review");
+   assert.equal(byId[done.id].status, "completed");
+   assert.equal(byId[otherBranch.id].status, "cancelled");
+@@ -341,6 +358,30 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
+   );
+   assert.equal(auditsAgain.rows[0].count, 5);
+ 
++  const leftoverCalledReview = await insertQueue({
++    status: "needs_review",
++    token: "A-called-review",
++    at: checkIn,
++    userId: patientB,
++  });
++  await db.query(
++    `UPDATE patient_portal_queue_entries
++     SET closure_from_status = 'called',
++         closed_operating_date = $2::date,
++         reviewed_at = NULL,
++         serving_started_at = NULL
++     WHERE id = $1`,
++    [leftoverCalledReview.id, day]
++  );
++  const convertedCalled = await closeDueQueueDays(db, manilaInstant(day, "18:08"));
++  assert.ok(convertedCalled.closed >= 1);
++  const convertedCalledRow = await db.query(`SELECT status FROM patient_portal_queue_entries WHERE id = $1`, [
++    leftoverCalledReview.id,
++  ]);
++  assert.equal(convertedCalledRow.rows[0].status, "cancelled");
++  const convertedAgain = await closeDueQueueDays(db, manilaInstant(day, "18:09"));
++  assert.equal(convertedAgain.closed, 0);
++
+   const returnedToWaiting = await insertQueue({
+     status: "waiting",
+     token: "A-004b",
+@@ -364,7 +405,7 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
+   const returnedRow = await db.query(`SELECT status FROM patient_portal_queue_entries WHERE id = $1`, [
+     returnedToWaiting.id,
+   ]);
+-  assert.equal(returnedRow.rows[0].status, "needs_review");
++  assert.equal(returnedRow.rows[0].status, "cancelled");
+ 
+   const concurrentA = insertQueue({
+     status: "waiting",
+@@ -494,7 +535,23 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
+   });
+   assert.equal(adminDenied.status, 403);
+ 
+-  const racing = await insertQueue({ status: "waiting", token: "A-006b", at: checkIn, userId: patient });
++  const racingAppointment = await db.query(
++    `INSERT INTO patient_portal_appointments (
++       user_id, service_id, service_name, dentist_id, dentist_name,
++       appointment_date, appointment_time, coverage_type, estimated_cost, status, branch_id
++     ) VALUES (
++       $1, 'consult', 'Consultation', $2, 'Dr. Tala Queue',
++       '2026-11-20', '16:30', 'self_pay', 500, 'checked_in', $3
++     ) RETURNING id`,
++    [String(patient), String(dentist), mainId]
++  );
++  const racing = await insertQueue({
++    status: "waiting",
++    token: "A-006b",
++    at: checkIn,
++    userId: patient,
++    appointmentId: racingAppointment.rows[0].id,
++  });
+   await db.query(`UPDATE patient_portal_queue_entries SET status = 'dentist' WHERE id = $1`, [racing.id]);
+   await closeDueQueueDays(db, manilaInstant(day, "18:40"));
+   const raced = await db.query(`SELECT status FROM patient_portal_queue_entries WHERE id = $1`, [racing.id]);
+@@ -559,7 +616,7 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
+   assert.equal(treatingLog.status, "completed");
+   const calledLog = source.find((row) => row.token === "A-002" || row.token === "A-002c");
+   assert.ok(calledLog);
+-  assert.equal(calledLog.status, "needs_review");
++  assert.equal(calledLog.status, "cancelled");
+ 
+   const reviewQueue = await request("GET", "/api/dentist/queue?tab=needs_review", {
+     id: dentist,
+@@ -585,4 +642,46 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
+     [reviewAppointment.rows[0].id]
+   );
+   assert.equal(completedAppointment.rows[0].status, "completed");
++
++  const ancientWaiting = await insertQueue({
++    status: "waiting",
++    token: "A-OLD-W",
++    at: manilaInstant("2026-10-21", "09:00"),
++    userId: patientB,
++  });
++  const ancientChair = await insertQueue({
++    status: "dentist",
++    token: "A-OLD-D",
++    at: manilaInstant("2026-10-21", "10:00"),
++    userId: patient,
++  });
++  const recurringMiss = await closeDueQueueDays(db, manilaInstant(day, "18:50"));
++  const stillAncient = await db.query(
++    `SELECT id, status FROM patient_portal_queue_entries WHERE id = ANY($1::bigint[])`,
++    [[ancientWaiting.id, ancientChair.id]]
++  );
++  const ancientById = Object.fromEntries(stillAncient.rows.map((row) => [String(row.id), row.status]));
++  assert.equal(LOOKBACK_DAYS, 14);
++  assert.equal(
++    ancientById[String(ancientWaiting.id)],
++    "waiting",
++    "recurring 14-day job must not close October leftovers"
++  );
++  assert.equal(ancientById[String(ancientChair.id)], "dentist");
++  const dry = await backfillHistoricalQueueDays(db, manilaInstant(day, "18:51"), { dryRun: true });
++  assert.equal(dry.dryRun, true);
++  assert.equal(dry.closed, 0);
++  assert.ok(dry.proposedCancel >= 1);
++  assert.ok(dry.proposedNeedsReview >= 1);
++  const applied = await backfillHistoricalQueueDays(db, manilaInstant(day, "18:52"), { dryRun: false });
++  assert.ok(applied.closed >= 2);
++  const afterAncient = await db.query(
++    `SELECT id, status FROM patient_portal_queue_entries WHERE id = ANY($1::bigint[])`,
++    [[ancientWaiting.id, ancientChair.id]]
++  );
++  const afterById = Object.fromEntries(afterAncient.rows.map((row) => [String(row.id), row.status]));
++  assert.equal(afterById[String(ancientWaiting.id)], "cancelled");
++  assert.equal(afterById[String(ancientChair.id)], "needs_review");
++  const dryAgain = await backfillHistoricalQueueDays(db, manilaInstant(day, "18:53"), { dryRun: false });
++  assert.equal(dryAgain.remainingOpen, 0);
+ });
+diff --git a/backend/test/queueEodClosure.browser.test.js b/backend/test/queueEodClosure.browser.test.js
+index cbabe38..61bdf7c 100644
+--- a/backend/test/queueEodClosure.browser.test.js
++++ b/backend/test/queueEodClosure.browser.test.js
+@@ -109,6 +109,7 @@ test("Queue 6 PM cancellation and dentist end-of-day review fit Amethyst layouts
+       status: "cancelled",
+       statusLabel: "Cancelled",
+       queueOutcome: "cancelled",
++      cancellationReason: "end_of_clinic_day_unprocessed",
+       visitType: "booked",
+       canCancel: false,
+       canReschedule: false,
+@@ -294,6 +295,33 @@ test("Queue 6 PM cancellation and dentist end-of-day review fit Amethyst layouts
+   app.get("/api/staff/rfid-events", (_req, res) => res.json({ events: [] }));
+   app.get("/api/staff/check-in/qr-session", (_req, res) => res.json({ session: null }));
+   app.get("/api/staff/queue", (_req, res) => res.json({ queue, updatedAt: new Date().toISOString() }));
++  app.get("/api/dentist/queue", (req, res) => {
++    const tab = String(req.query.tab || "inline");
++    const reviewEntry = {
++      id: 88,
++      token: "A-003",
++      patientName: "Pearl Amethyst",
++      clinicPatientId: "P-2026-1120",
++      status: "needs_review",
++      previousStatus: "dentist",
++      previousStatusLabel: "In Treatment",
++      visitDate: "2026-11-20",
++      branchName: "Mandaluyong",
++      procedures: [{ id: 1, name: "Filling", status: "in_progress" }],
++    };
++    return res.json({
++      updatedAt: new Date().toISOString(),
++      counts: { ongoing: 0, inline: 0, completed: 1, needs_review: 1 },
++      queue: tab === "needs_review" || tab === "review" ? [reviewEntry] : [],
++    });
++  });
++  app.post("/api/dentist/queue/:id/review", (req, res) => {
++    reviews.push(req.body);
++    return res.json({
++      message: "Visit review saved.",
++      visit: { id: Number(req.params.id), status: req.body.outcome },
++    });
++  });
+   app.get("/api/staff/check-ins", (_req, res) =>
+     res.json({
+       checkIns,
+@@ -392,12 +420,22 @@ test("Queue 6 PM cancellation and dentist end-of-day review fit Amethyst layouts
+   await page.waitForFunction(() => document.body.innerText.includes("Cancelled"));
+   const history = await page.evaluate(() => document.body.innerText);
+   assert.match(history, /Completed/);
++  assert.match(history, /Cancelled at end of clinic day/);
+   assert.doesNotMatch(history, /No-show/);
+   await page.screenshot({ path: path.join(artifactsDir, "queue_eod_patient_history_desktop.png"), fullPage: true });
+   await page.reload({ waitUntil: "networkidle0" });
+   await page.waitForFunction(() => document.body.innerText.includes("Cancelled") && document.body.innerText.includes("Completed"));
+ 
+   await signIn("dentist");
++  await page.goto(`${url}/dentist/queue?tab=needs_review`, { waitUntil: "networkidle0" });
++  await page.waitForFunction(() => document.body.innerText.includes("End-of-day In Treatment review"));
++  const dentistQueue = await page.evaluate(() => document.body.innerText);
++  assert.match(dentistQueue, /Pearl Amethyst/);
++  assert.match(dentistQueue, /Complete visit/);
++  assert.match(dentistQueue, /Waiting and Called/);
++  assert.doesNotMatch(dentistQueue, /A-001/);
++  await page.screenshot({ path: path.join(artifactsDir, "queue_eod_dentist_queue_review_desktop.png"), fullPage: true });
++
+   await page.goto(`${url}/dentist/appointments`, { waitUntil: "networkidle0" });
+   await page.waitForFunction(() => document.body.innerText.includes("Pearl Amethyst"));
+   assert.match(await page.evaluate(() => document.body.innerText), /completed/i);
+diff --git a/backend/test/queueStatuses.test.js b/backend/test/queueStatuses.test.js
+new file mode 100644
+index 0000000..2207d58
+--- /dev/null
++++ b/backend/test/queueStatuses.test.js
+@@ -0,0 +1,16 @@
++"use strict";
++
++const assert = require("node:assert/strict");
++const test = require("node:test");
++const { closedDayTargetStatus } = require("../services/queueStatuses");
++
++test("end-of-day targets cancel Waiting and Called, and hold In Treatment for dentist review", () => {
++  assert.equal(closedDayTargetStatus("waiting"), "cancelled");
++  assert.equal(closedDayTargetStatus("checked_in"), "cancelled");
++  assert.equal(closedDayTargetStatus("called"), "cancelled");
++  assert.equal(closedDayTargetStatus("preparing"), "cancelled");
++  assert.equal(closedDayTargetStatus("dentist"), "needs_review");
++  assert.equal(closedDayTargetStatus("called", { servingStarted: true }), "needs_review");
++  assert.equal(closedDayTargetStatus("completed"), "completed");
++  assert.equal(closedDayTargetStatus("cancelled"), "cancelled");
++});
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index da8b36d..ef32b9c 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -9326,6 +9326,11 @@ body.is-queue-display .staff-mobile-nav {
+   }
+ }
+ .dentist-row-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
++.dentist-review-status-cell {
++  display: grid;
++  gap: .45rem;
++  justify-items: start;
++}
+ .dentist-status {
+   display: inline-flex;
+   align-items: center;
+diff --git a/frontend/src/pages/AppointmentsPage.jsx b/frontend/src/pages/AppointmentsPage.jsx
+index 19bcb8f..c28ba7e 100644
+--- a/frontend/src/pages/AppointmentsPage.jsx
++++ b/frontend/src/pages/AppointmentsPage.jsx
+@@ -1087,6 +1087,11 @@ export function AppointmentsPage() {
+             </span>
+             <span>{visitLabel}</span>
+           </p>
++          {appointment.cancellationReason === "end_of_clinic_day_unprocessed" ? (
++            <p className="muted-copy">Cancelled at end of clinic day—visit not processed.</p>
++          ) : appointment.cancellationReason === "dentist_end_of_day_review" ? (
++            <p className="muted-copy">Cancelled after dentist end-of-day review.</p>
++          ) : null}
+           {manage.cancel || manage.reschedule ? (
+             <div className="appointment-history-card__actions">
+               {manage.reschedule ? (
+diff --git a/frontend/src/pages/DentistQueuePage.jsx b/frontend/src/pages/DentistQueuePage.jsx
+index 7e0d4c1..f80b91d 100644
+--- a/frontend/src/pages/DentistQueuePage.jsx
++++ b/frontend/src/pages/DentistQueuePage.jsx
+@@ -821,8 +821,12 @@ export function DentistQueuePage() {
+         <div className="dentist-panel__heading">
+           <div>
+             <span className="eyebrow">Treatment priority stream</span>
+-            <h2>Patient Queue</h2>
+-            <p>{QUEUE_WAIT_DISCLAIMER}</p>
++            <h2>{tab === "needs_review" ? "End-of-day In Treatment review" : "Patient Queue"}</h2>
++            <p>
++              {tab === "needs_review"
++                ? "In Treatment visits still open after 6:00 PM Asia/Manila stay here until you mark them Completed or Cancelled. Waiting and Called visits from that day were cancelled automatically. They are not today's live tickets."
++                : QUEUE_WAIT_DISCLAIMER}
++            </p>
+           </div>
+           <div className="dentist-tabs" role="tablist" aria-label="Queue tabs">
+             {tabs.map((item) => (
+@@ -858,7 +862,7 @@ export function DentistQueuePage() {
+                   {tab === "needs_review" ? null : <th>Est. Wait</th>}
+                   {tab === "needs_review" ? null : <th>Est. Call</th>}
+                   <th>Status Check</th>
+-                  <th>Operational Control</th>
++                  {tab === "needs_review" ? null : <th>Operational Control</th>}
+                 </tr>
+               </thead>
+               <tbody>
+@@ -931,12 +935,10 @@ export function DentistQueuePage() {
+                       </>
+                     )}
+                     <td data-label="Status Check">
+-                      <DentistStatusBadge status={tab === "needs_review" ? "needs_review" : entry.status} />
+-                    </td>
+-                    <td data-label="Operational Control">
+-                      <div className="dentist-row-actions">
++                      <div className="dentist-review-status-cell">
++                        <DentistStatusBadge status={tab === "needs_review" ? "needs_review" : entry.status} />
+                         {tab === "needs_review" ? (
+-                          <>
++                          <div className="dentist-row-actions">
+                             <button
+                               type="button"
+                               className="button button--primary button--compact"
+@@ -959,8 +961,13 @@ export function DentistQueuePage() {
+                             >
+                               Cancel visit
+                             </button>
+-                          </>
++                          </div>
+                         ) : null}
++                      </div>
++                    </td>
++                    {tab === "needs_review" ? null : (
++                    <td data-label="Operational Control">
++                      <div className="dentist-row-actions">
+                         {tab !== "needs_review" && (entry.status === "called" || entry.status === "in_chair") ? (
+                           <button
+                             type="button"
+@@ -1006,6 +1013,7 @@ export function DentistQueuePage() {
+                         ) : null}
+                       </div>
+                     </td>
++                    )}
+                   </tr>
+                 ))}
+               </tbody>
+@@ -1016,7 +1024,7 @@ export function DentistQueuePage() {
+             title={tab === "needs_review" ? "No visits waiting for review." : "No records found."}
+             detail={
+               tab === "needs_review"
+-                ? "Called and In Treatment encounters still open after 6:00 PM Asia/Manila appear here. They are not today's live tickets."
++                ? "In Treatment visits still open after 6:00 PM Asia/Manila appear here. Waiting and Called visits from that day were cancelled automatically."
+                 : "After staff RFID or desk check-in, patients appear under In Line for your dentist schedule. Use Call Next to move them to On Going."
+             }
+           />
+diff --git a/frontend/src/pages/DentistRecordsPage.jsx b/frontend/src/pages/DentistRecordsPage.jsx
+index e5dacee..faeeee5 100644
+--- a/frontend/src/pages/DentistRecordsPage.jsx
++++ b/frontend/src/pages/DentistRecordsPage.jsx
+@@ -1899,9 +1899,10 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+                   <span className="eyebrow">Closed-day follow-up</span>
+                   <h2>Needs Review</h2>
+                   <p className="muted-copy">
+-                    These Called or In Treatment encounters were still unresolved at 6:00 PM on the original clinic
+-                    date. They are not today&apos;s tickets and are not used in wait estimates. Add any missing
+-                    treatment on the original service date, then choose Complete visit or Cancel visit.
++                    These In Treatment encounters were still unresolved at 6:00 PM on the original clinic date.
++                    Waiting and Called visits from that day were cancelled automatically. They are not today&apos;s
++                    tickets and are not used in wait estimates. Add any missing treatment on the original service
++                    date, then choose Complete visit or Cancel visit.
+                   </p>
+                 </div>
+               </div>

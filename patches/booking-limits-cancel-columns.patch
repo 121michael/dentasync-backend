@@ -1,0 +1,98 @@
+From 5eda7fe0d9ef58e714a61437a8074c30f84df25a Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Fri, 25 Dec 2026 07:50:25 -0800
+Subject: [PATCH] Add missing appointment cancellation columns before
+ booking-limits indexes.
+
+---
+ .../069_appointment_booking_limits.sql        |  3 +
+ backend/test/bookingLimitsMigration.test.js   | 65 +++++++++++++++++++
+ 2 files changed, 68 insertions(+)
+ create mode 100644 backend/test/bookingLimitsMigration.test.js
+
+diff --git a/backend/migrations/069_appointment_booking_limits.sql b/backend/migrations/069_appointment_booking_limits.sql
+index 1a5c65d..eacd636 100644
+--- a/backend/migrations/069_appointment_booking_limits.sql
++++ b/backend/migrations/069_appointment_booking_limits.sql
+@@ -1,4 +1,7 @@
+ ALTER TABLE patient_portal_appointments
++  ADD COLUMN IF NOT EXISTS cancellation_reason TEXT,
++  ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ,
++  ADD COLUMN IF NOT EXISTS cancelled_by TEXT,
+   ADD COLUMN IF NOT EXISTS cancelled_by_role TEXT;
+ 
+ CREATE INDEX IF NOT EXISTS patient_portal_appointments_active_patient_idx
+diff --git a/backend/test/bookingLimitsMigration.test.js b/backend/test/bookingLimitsMigration.test.js
+new file mode 100644
+index 0000000..f6fd575
+--- /dev/null
++++ b/backend/test/bookingLimitsMigration.test.js
+@@ -0,0 +1,65 @@
++"use strict";
++
++const assert = require("node:assert/strict");
++const fs = require("node:fs");
++const path = require("node:path");
++const test = require("node:test");
++const dotenv = require("dotenv");
++const { Pool } = require("pg");
++
++dotenv.config({ path: path.join(__dirname, "..", ".env") });
++
++const dbName = `ds_book_mig_${process.pid}_${Date.now().toString(36)}`;
++const adminPool = new Pool({
++  user: process.env.DB_USER,
++  host: process.env.DB_HOST || "localhost",
++  database: "postgres",
++  password: process.env.DB_PASSWORD,
++  port: Number(process.env.DB_PORT || 5432),
++});
++
++test("069 adds cancellation columns on a table that never had them, and is idempotent", async (t) => {
++  await adminPool.query(`CREATE DATABASE ${dbName}`);
++  const db = new Pool({
++    user: process.env.DB_USER,
++    host: process.env.DB_HOST || "localhost",
++    database: dbName,
++    password: process.env.DB_PASSWORD,
++    port: Number(process.env.DB_PORT || 5432),
++  });
++  t.after(async () => {
++    await db.end().catch(() => {});
++    await adminPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`).catch(() => {});
++    await adminPool.end().catch(() => {});
++  });
++
++  await db.query(`
++    CREATE TABLE patient_portal_appointments (
++      id BIGSERIAL PRIMARY KEY,
++      user_id TEXT,
++      status TEXT,
++      branch_id BIGINT,
++      appointment_date DATE,
++      appointment_time TIME
++    );
++  `);
++
++  const sql = fs.readFileSync(
++    path.join(__dirname, "..", "migrations", "069_appointment_booking_limits.sql"),
++    "utf8"
++  );
++  await db.query(sql);
++  await db.query(sql);
++
++  const columns = await db.query(
++    `SELECT column_name
++     FROM information_schema.columns
++     WHERE table_name = 'patient_portal_appointments'
++       AND column_name IN ('cancellation_reason', 'cancelled_at', 'cancelled_by', 'cancelled_by_role')
++     ORDER BY column_name`
++  );
++  assert.deepEqual(
++    columns.rows.map((row) => row.column_name),
++    ["cancellation_reason", "cancelled_at", "cancelled_by", "cancelled_by_role"]
++  );
++});
+-- 
+2.56.1.windows.1
+
