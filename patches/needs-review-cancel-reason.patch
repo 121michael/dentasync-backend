@@ -1,0 +1,490 @@
+From ec54efceeb3daa19bd8c47802ae25bdbe0677ffc Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Fri, 25 Dec 2026 07:18:01 -0800
+Subject: [PATCH] Require a cancellation reason before dentist Needs Review
+ cancel.
+
+---
+ backend/services/queueDayClosure.js           |  2 +-
+ backend/test/needsReviewCancelReason.test.js  | 39 +++++++++++
+ backend/test/queueEodClosure.browser.test.js  | 40 +++++++++++-
+ .../src/components/NeedsReviewVisitModal.jsx  | 52 +++++++++++++++
+ frontend/src/index.css                        |  7 ++
+ frontend/src/pages/DentistQueuePage.jsx       | 62 ++++++------------
+ frontend/src/pages/DentistRecordsPage.jsx     | 64 +++++++++++++------
+ .../pages/dentistNeedsReviewCancel.test.js    | 43 +++++++++++++
+ 8 files changed, 243 insertions(+), 66 deletions(-)
+ create mode 100644 backend/test/needsReviewCancelReason.test.js
+ create mode 100644 frontend/src/components/NeedsReviewVisitModal.jsx
+ create mode 100644 frontend/src/pages/dentistNeedsReviewCancel.test.js
+
+diff --git a/backend/services/queueDayClosure.js b/backend/services/queueDayClosure.js
+index 4e192d8..2562fc3 100644
+--- a/backend/services/queueDayClosure.js
++++ b/backend/services/queueDayClosure.js
+@@ -400,7 +400,7 @@ async function finalizeNeedsReviewVisit(
+     throw error;
+   }
+   const cancelReason = String(reason || "").trim().slice(0, 500);
+-  if (nextStatus === "cancelled" && cancelReason.length < 3) {
++  if (nextStatus === "cancelled" && !cancelReason) {
+     const error = new Error("A cancellation reason is required.");
+     error.status = 400;
+     throw error;
+diff --git a/backend/test/needsReviewCancelReason.test.js b/backend/test/needsReviewCancelReason.test.js
+new file mode 100644
+index 0000000..9f5d30b
+--- /dev/null
++++ b/backend/test/needsReviewCancelReason.test.js
+@@ -0,0 +1,39 @@
++"use strict";
++
++const assert = require("node:assert/strict");
++const test = require("node:test");
++const { finalizeNeedsReviewVisit } = require("../services/queueDayClosure");
++
++test("needs-review cancel rejects an empty reason before touching the database", async () => {
++  await assert.rejects(
++    () =>
++      finalizeNeedsReviewVisit(null, {
++        queueId: 88,
++        patientUserId: "42",
++        outcome: "cancelled",
++        reason: "   ",
++      }),
++    (error) => error.status === 400 && /cancellation reason is required/i.test(error.message)
++  );
++});
++
++test("needs-review cancel with a reason reaches the database lookup", async () => {
++  let connected = false;
++  const db = {
++    connect: async () => {
++      connected = true;
++      throw new Error("stop after connect");
++    },
++  };
++  await assert.rejects(
++    () =>
++      finalizeNeedsReviewVisit(db, {
++        queueId: 88,
++        patientUserId: "42",
++        outcome: "cancelled",
++        reason: "Patient left before treatment",
++      }),
++    (error) => error.message === "stop after connect"
++  );
++  assert.equal(connected, true);
++});
+diff --git a/backend/test/queueEodClosure.browser.test.js b/backend/test/queueEodClosure.browser.test.js
+index 61bdf7c..9ed44bf 100644
+--- a/backend/test/queueEodClosure.browser.test.js
++++ b/backend/test/queueEodClosure.browser.test.js
+@@ -62,6 +62,7 @@ test("Queue 6 PM cancellation and dentist end-of-day review fit Amethyst layouts
+ 
+   let visitStatus = "needs_review";
+   const reviews = [];
++  const cancelledQueueIds = new Set();
+   const app = express();
+   app.use(express.json());
+   app.use((req, res, next) => {
+@@ -309,14 +310,16 @@ test("Queue 6 PM cancellation and dentist end-of-day review fit Amethyst layouts
+       branchName: "Mandaluyong",
+       procedures: [{ id: 1, name: "Filling", status: "in_progress" }],
+     };
++    const reviewOpen = !cancelledQueueIds.has(88);
+     return res.json({
+       updatedAt: new Date().toISOString(),
+-      counts: { ongoing: 0, inline: 0, completed: 1, needs_review: 1 },
+-      queue: tab === "needs_review" || tab === "review" ? [reviewEntry] : [],
++      counts: { ongoing: 0, inline: 0, completed: 1, needs_review: reviewOpen ? 1 : 0 },
++      queue: (tab === "needs_review" || tab === "review") && reviewOpen ? [reviewEntry] : [],
+     });
+   });
+   app.post("/api/dentist/queue/:id/review", (req, res) => {
+     reviews.push(req.body);
++    if (req.body?.outcome === "cancelled") cancelledQueueIds.add(Number(req.params.id));
+     return res.json({
+       message: "Visit review saved.",
+       visit: { id: Number(req.params.id), status: req.body.outcome },
+@@ -436,6 +439,37 @@ test("Queue 6 PM cancellation and dentist end-of-day review fit Amethyst layouts
+   assert.doesNotMatch(dentistQueue, /A-001/);
+   await page.screenshot({ path: path.join(artifactsDir, "queue_eod_dentist_queue_review_desktop.png"), fullPage: true });
+ 
++  await page.evaluate(() =>
++    [...document.querySelectorAll(".dentist-row-actions button")].find((button) =>
++      /Cancel visit/i.test(button.textContent || "")
++    )?.click()
++  );
++  await page.waitForFunction(() => document.querySelector(".dentist-modal textarea"));
++  assert.equal(
++    await page.evaluate(() => document.querySelector(".dentist-modal .button--primary")?.disabled),
++    true
++  );
++  await page.evaluate(() => {
++    const area = document.querySelector(".dentist-modal textarea");
++    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
++    setter.call(area, "Patient left before treatment");
++    area.dispatchEvent(new Event("input", { bubbles: true }));
++  });
++  await page.waitForFunction(
++    () => document.querySelector(".dentist-modal .button--primary") && !document.querySelector(".dentist-modal .button--primary").disabled
++  );
++  await page.evaluate(() => document.querySelector(".dentist-modal .button--primary")?.click());
++  await page.waitForFunction(
++    () =>
++      document.body.innerText.includes("Visit review saved") ||
++      document.body.innerText.includes("No visits waiting for review")
++  );
++  const afterQueueCancel = await page.evaluate(() => document.body.innerText);
++  assert.doesNotMatch(afterQueueCancel, /A-003/);
++  assert.ok(
++    reviews.some((row) => row.outcome === "cancelled" && /Patient left before treatment/.test(String(row.reason || "")))
++  );
++
+   await page.goto(`${url}/dentist/appointments`, { waitUntil: "networkidle0" });
+   await page.waitForFunction(() => document.body.innerText.includes("Pearl Amethyst"));
+   assert.match(await page.evaluate(() => document.body.innerText), /completed/i);
+@@ -461,6 +495,8 @@ test("Queue 6 PM cancellation and dentist end-of-day review fit Amethyst layouts
+   await page.evaluate(() =>
+     [...document.querySelectorAll("button")].find((button) => /Complete visit/i.test(button.textContent || ""))?.click()
+   );
++  await page.waitForFunction(() => document.querySelector(".dentist-modal"));
++  await page.evaluate(() => document.querySelector(".dentist-modal .button--primary")?.click());
+   await page.waitForFunction(() => document.body.innerText.includes("Visit marked Completed") || document.body.innerText.includes("review saved"));
+   assert.ok(reviews.length >= 1);
+   await page.goto(`${url}/dentist/patient-records/42`, { waitUntil: "networkidle0" });
+diff --git a/frontend/src/components/NeedsReviewVisitModal.jsx b/frontend/src/components/NeedsReviewVisitModal.jsx
+new file mode 100644
+index 0000000..c5f8ec6
+--- /dev/null
++++ b/frontend/src/components/NeedsReviewVisitModal.jsx
+@@ -0,0 +1,52 @@
++import { DentistModal } from "./DentistUI";
++
++export function cancellationReasonReady(reason) {
++  return String(reason || "").trim().length > 0;
++}
++
++export function NeedsReviewVisitModal({
++  outcome,
++  copy,
++  reason,
++  onReasonChange,
++  busy = false,
++  onClose,
++  onConfirm,
++}) {
++  const cancelled = outcome === "cancelled";
++  const title = cancelled ? "Cancel visit?" : "Complete visit?";
++  const confirmLabel = cancelled ? "Cancel visit" : "Complete visit";
++  const canConfirm = !busy && (!cancelled || cancellationReasonReady(reason));
++
++  return (
++    <DentistModal
++      title={title}
++      onClose={() => {
++        if (!busy) onClose?.();
++      }}
++    >
++      <p className="dentist-confirm-copy">{copy}</p>
++      {cancelled ? (
++        <label className="field">
++          <span>Cancellation reason</span>
++          <textarea
++            value={reason}
++            onChange={(event) => onReasonChange(event.target.value)}
++            rows={3}
++            required
++            placeholder="Required"
++            aria-required="true"
++          />
++        </label>
++      ) : null}
++      <div className="dentist-modal__actions">
++        <button type="button" className="button button--secondary" onClick={onClose} disabled={Boolean(busy)}>
++          Keep review open
++        </button>
++        <button type="button" className="button button--primary" onClick={onConfirm} disabled={!canConfirm}>
++          {busy ? "Saving…" : confirmLabel}
++        </button>
++      </div>
++    </DentistModal>
++  );
++}
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 6c1bd17..9f1b9ac 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -9520,6 +9520,13 @@ body.is-queue-display .staff-mobile-nav {
+ }
+ .dentist-form { display: grid; gap: .9rem; }
+ .dentist-modal__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
++.dentist-modal__actions .button:disabled {
++  opacity: .55;
++  cursor: not-allowed;
++}
++.dentist-modal .field {
++  margin: .75rem 0 1rem;
++}
+ .dentist-confirm-copy { color: var(--text); font-size: .84rem; line-height: 1.55; }
+ .dentist-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin-bottom: 1rem; }
+ .dentist-detail-grid p { padding: .7rem; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-muted); font-size: .74rem; overflow-wrap: anywhere; }
+diff --git a/frontend/src/pages/DentistQueuePage.jsx b/frontend/src/pages/DentistQueuePage.jsx
+index f80b91d..efcf101 100644
+--- a/frontend/src/pages/DentistQueuePage.jsx
++++ b/frontend/src/pages/DentistQueuePage.jsx
+@@ -5,6 +5,7 @@ import { useSearchParams } from "react-router-dom";
+ import { api } from "../api";
+ import { EmptyState, ErrorState, LoadingState, SectionHeading } from "../components/UI";
+ import { DentistModal, DentistStatusBadge } from "../components/DentistUI";
++import { NeedsReviewVisitModal, cancellationReasonReady } from "../components/NeedsReviewVisitModal";
+ import { DentalChart } from "../components/DentalChart";
+ import {
+   PROCEDURE_FORM_OPTIONS,
+@@ -581,7 +582,7 @@ export function DentistQueuePage() {
+   async function submitReview() {
+     if (!pendingReview?.entry) return;
+     const outcome = pendingReview.outcome;
+-    if (outcome === "cancelled" && String(reviewReason || "").trim().length < 3) {
++    if (outcome === "cancelled" && !cancellationReasonReady(reviewReason)) {
+       setError("A cancellation reason is required.");
+       return;
+     }
+@@ -1075,51 +1076,24 @@ export function DentistQueuePage() {
+       ) : null}
+ 
+       {pendingReview ? (
+-        <DentistModal
+-          title={pendingReview.outcome === "completed" ? "Complete visit?" : "Cancel visit?"}
++        <NeedsReviewVisitModal
++          outcome={pendingReview.outcome}
++          copy={
++            pendingReview.outcome === "completed"
++              ? `Complete ${pendingReview.entry.patientName}'s visit ${pendingReview.entry.token || pendingReview.entry.id} from ${pendingReview.entry.visitDate || "the original clinic date"}? Treatment documentation already on the record is required. This does not create a new check-in.`
++              : `Cancel ${pendingReview.entry.patientName}'s visit ${pendingReview.entry.token || pendingReview.entry.id} from ${pendingReview.entry.visitDate || "the original clinic date"}? Saved treatments, notes, and prescriptions stay on the record.`
++          }
++          reason={reviewReason}
++          onReasonChange={setReviewReason}
++          busy={busy.startsWith("review-")}
+           onClose={() => {
+-            if (!busy) setPendingReview(null);
++            if (!busy) {
++              setPendingReview(null);
++              setReviewReason("");
++            }
+           }}
+-        >
+-          <p className="dentist-confirm-copy">
+-            {pendingReview.outcome === "completed"
+-              ? `Complete ${pendingReview.entry.patientName}'s visit ${pendingReview.entry.token || pendingReview.entry.id} from ${pendingReview.entry.visitDate || "the original clinic date"}? Treatment documentation already on the record is required. This does not create a new check-in.`
+-              : `Cancel ${pendingReview.entry.patientName}'s visit ${pendingReview.entry.token || pendingReview.entry.id} from ${pendingReview.entry.visitDate || "the original clinic date"}? Saved treatments, notes, and prescriptions stay on the record.`}
+-          </p>
+-          {pendingReview.outcome === "cancelled" ? (
+-            <label className="field">
+-              <span>Cancellation reason</span>
+-              <textarea
+-                value={reviewReason}
+-                onChange={(event) => setReviewReason(event.target.value)}
+-                rows={3}
+-                required
+-              />
+-            </label>
+-          ) : null}
+-          <div className="dentist-modal__actions">
+-            <button
+-              type="button"
+-              className="button button--secondary"
+-              onClick={() => setPendingReview(null)}
+-              disabled={Boolean(busy)}
+-            >
+-              Keep review open
+-            </button>
+-            <button
+-              type="button"
+-              className="button button--primary"
+-              onClick={submitReview}
+-              disabled={Boolean(busy)}
+-            >
+-              {busy.startsWith("review-")
+-                ? "Saving…"
+-                : pendingReview.outcome === "completed"
+-                  ? "Complete visit"
+-                  : "Cancel visit"}
+-            </button>
+-          </div>
+-        </DentistModal>
++          onConfirm={submitReview}
++        />
+       ) : null}
+     </div>
+   );
+diff --git a/frontend/src/pages/DentistRecordsPage.jsx b/frontend/src/pages/DentistRecordsPage.jsx
+index faeeee5..5614ee6 100644
+--- a/frontend/src/pages/DentistRecordsPage.jsx
++++ b/frontend/src/pages/DentistRecordsPage.jsx
+@@ -26,6 +26,7 @@ import {
+ } from "../components/DentalChart/dentalChartData";
+ import { EmptyState, ErrorState, LoadingState, SectionHeading } from "../components/UI";
+ import { DentistModal } from "../components/DentistUI";
++import { NeedsReviewVisitModal, cancellationReasonReady } from "../components/NeedsReviewVisitModal";
+ import { DentalDocumentPreview } from "../components/DentalDocumentPreview";
+ import { PrescriptionsPanel } from "../components/PrescriptionsPanel";
+ import { formatDentistDate } from "../dentistUtils";
+@@ -492,6 +493,8 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+   const [focusKey, setFocusKey] = useState(() => searchParams.get("focus") || "");
+   const [recordSection, setRecordSection] = useState(null);
+   const [reviewVisit, setReviewVisit] = useState(null);
++  const [pendingReview, setPendingReview] = useState(null);
++  const [reviewReason, setReviewReason] = useState("");
+   const [reviewingOutcome, setReviewingOutcome] = useState("");
+   const [payments, setPayments] = useState([]);
+   const [xrays, setXrays] = useState([]);
+@@ -880,30 +883,32 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+     revealTreatmentForm();
+   }
+ 
+-  async function finalizeReviewVisit(visit, outcome) {
++  function openReviewVisit(visit, outcome) {
+     if (!detail?.patient?.id || !visit?.queueEntryId) return;
+-    const confirmed = window.confirm(
+-      outcome === "completed"
+-        ? `Complete visit ${visit.token || visit.queueEntryId} from ${visit.visitDate || "this visit"}? This updates the encounter, appointment, and queue to Completed.`
+-        : `Cancel visit ${visit.token || visit.queueEntryId} from ${visit.visitDate || "this visit"}? Saved treatments, notes, prescriptions, and audit history stay on the record.`
+-    );
+-    if (!confirmed) return;
+-    let reason = null;
+-    if (outcome === "cancelled") {
+-      reason = window.prompt("Enter a cancellation reason for this visit.");
+-      if (reason == null) return;
+-      reason = String(reason).trim();
+-      if (reason.length < 3) {
+-        setError("A cancellation reason is required.");
+-        return;
+-      }
++    setPendingReview({ visit, outcome });
++    setReviewReason("");
++    setError("");
++  }
++
++  async function submitReviewVisit() {
++    const visit = pendingReview?.visit;
++    const outcome = pendingReview?.outcome;
++    if (!detail?.patient?.id || !visit?.queueEntryId || !outcome) return;
++    if (outcome === "cancelled" && !cancellationReasonReady(reviewReason)) {
++      setError("A cancellation reason is required.");
++      return;
+     }
+     setReviewingOutcome(`${visit.queueEntryId}:${outcome}`);
+     setError("");
+     setSuccess("");
+     try {
+-      const response = await recordsApi.reviewVisit(detail.patient.id, visit.queueEntryId, { outcome, reason });
++      const response = await recordsApi.reviewVisit(detail.patient.id, visit.queueEntryId, {
++        outcome,
++        reason: reviewReason,
++      });
+       setSuccess(response.message || "Visit review saved.");
++      setPendingReview(null);
++      setReviewReason("");
+       if (reviewVisit?.queueEntryId === visit.queueEntryId) setReviewVisit(null);
+       await refreshPatientDetail(detail.patient.id, { silent: true });
+     } catch (err) {
+@@ -1942,7 +1947,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+                           type="button"
+                           className="button button--primary"
+                           disabled={Boolean(reviewingOutcome)}
+-                          onClick={() => finalizeReviewVisit(visit, "completed")}
++                          onClick={() => openReviewVisit(visit, "completed")}
+                         >
+                           {busyKey && reviewingOutcome.endsWith(":completed") ? "Saving…" : "Complete visit"}
+                         </button>
+@@ -1950,7 +1955,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+                           type="button"
+                           className="button button--secondary"
+                           disabled={Boolean(reviewingOutcome)}
+-                          onClick={() => finalizeReviewVisit(visit, "cancelled")}
++                          onClick={() => openReviewVisit(visit, "cancelled")}
+                         >
+                           {busyKey && reviewingOutcome.endsWith(":cancelled") ? "Saving…" : "Cancel visit"}
+                         </button>
+@@ -2513,6 +2518,27 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+           </div>
+         </DentistModal>
+       ) : null}
++
++      {pendingReview ? (
++        <NeedsReviewVisitModal
++          outcome={pendingReview.outcome}
++          copy={
++            pendingReview.outcome === "completed"
++              ? `Complete visit ${pendingReview.visit.token || pendingReview.visit.queueEntryId} from ${pendingReview.visit.visitDate || "this visit"}? This updates the encounter, appointment, and queue to Completed.`
++              : `Cancel visit ${pendingReview.visit.token || pendingReview.visit.queueEntryId} from ${pendingReview.visit.visitDate || "this visit"}? Saved treatments, notes, prescriptions, and audit history stay on the record.`
++          }
++          reason={reviewReason}
++          onReasonChange={setReviewReason}
++          busy={Boolean(reviewingOutcome)}
++          onClose={() => {
++            if (!reviewingOutcome) {
++              setPendingReview(null);
++              setReviewReason("");
++            }
++          }}
++          onConfirm={submitReviewVisit}
++        />
++      ) : null}
+     </div>
+   );
+ }
+diff --git a/frontend/src/pages/dentistNeedsReviewCancel.test.js b/frontend/src/pages/dentistNeedsReviewCancel.test.js
+new file mode 100644
+index 0000000..dd0c27b
+--- /dev/null
++++ b/frontend/src/pages/dentistNeedsReviewCancel.test.js
+@@ -0,0 +1,43 @@
++import assert from "node:assert/strict";
++import fs from "node:fs";
++import path from "node:path";
++import test from "node:test";
++import { fileURLToPath } from "node:url";
++
++const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
++const queuePage = fs.readFileSync(path.join(root, "pages", "DentistQueuePage.jsx"), "utf8");
++const recordsPage = fs.readFileSync(path.join(root, "pages", "DentistRecordsPage.jsx"), "utf8");
++const modal = fs.readFileSync(path.join(root, "components", "NeedsReviewVisitModal.jsx"), "utf8");
++const closure = fs.readFileSync(
++  path.join(root, "..", "..", "backend", "services", "queueDayClosure.js"),
++  "utf8"
++);
++
++function cancellationReasonReady(reason) {
++  return String(reason || "").trim().length > 0;
++}
++
++test("Needs Review cancel requires a reason in the Amethyst modal before submit", () => {
++  assert.equal(cancellationReasonReady(""), false);
++  assert.equal(cancellationReasonReady("   "), false);
++  assert.equal(cancellationReasonReady("Patient left"), true);
++
++  assert.match(modal, /DentistModal/);
++  assert.match(modal, /Cancellation reason/);
++  assert.match(modal, /disabled=\{!canConfirm\}/);
++  assert.match(modal, /cancellationReasonReady\(reason\)/);
++  assert.match(modal, /Keep review open/);
++  assert.match(modal, /placeholder="Required"/);
++
++  assert.match(queuePage, /NeedsReviewVisitModal/);
++  assert.match(queuePage, /confirmReview\(entry, "cancelled"\)/);
++  assert.match(queuePage, /reviewDentistQueueEntry/);
++  assert.doesNotMatch(queuePage, /window\.prompt/);
++
++  assert.match(recordsPage, /NeedsReviewVisitModal/);
++  assert.match(recordsPage, /openReviewVisit\(visit, "cancelled"\)/);
++  assert.match(recordsPage, /recordsApi\.reviewVisit/);
++  assert.doesNotMatch(recordsPage, /window\.prompt/);
++
++  assert.match(closure, /cancelled" && !cancelReason/);
++});
+-- 
+2.56.1.windows.1
+
