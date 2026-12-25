@@ -1,0 +1,221 @@
+From aa99c70feeecd3395ca2bf7f00a1304565827afe Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Fri, 25 Dec 2026 06:09:24 -0800
+Subject: [PATCH] Keep EOD queue updates when appointment cancel columns are
+ missing.
+
+---
+ backend/server.js                    | 24 ++++++-----
+ backend/services/adminAudit.js       | 18 ++++++++
+ backend/services/queueDayClosure.js  | 62 ++++++++++++++++++----------
+ backend/test/queueDayClosure.test.js | 39 +++++++++++++++++
+ 4 files changed, 112 insertions(+), 31 deletions(-)
+
+diff --git a/backend/server.js b/backend/server.js
+index 4c5463e..3b1016a 100644
+--- a/backend/server.js
++++ b/backend/server.js
+@@ -397,16 +397,20 @@ if (require.main === module) {
+     applyQueueDayClosureSchema(db)
+       .then(async (result) => {
+         console.log(`Queue day closure schema ready (${result.file}).`);
+-        if (!shouldApplyHistoricalQueueBackfillOnBoot(process.env)) {
+-          console.log(
+-            "Historical queue backfill skipped. Set QUEUE_EOD_HISTORICAL_BACKFILL=apply on Render if leftover In Treatment tickets remain."
+-          );
+-        } else {
+-          const applied = await backfillHistoricalQueueDays(db, new Date(), { dryRun: false });
+-          const before = applied.before || {};
+-          console.log(
+-            `Historical queue backfill: open=${before.eligibleOpen ?? 0} cancel=${before.proposedCancel ?? 0} needs_review=${before.proposedNeedsReview ?? 0} closed=${applied.closed} remaining=${applied.remainingOpen}`
+-          );
++        try {
++          if (!shouldApplyHistoricalQueueBackfillOnBoot(process.env)) {
++            console.log(
++              "Historical queue backfill skipped. Set QUEUE_EOD_HISTORICAL_BACKFILL=apply on Render if leftover In Treatment tickets remain."
++            );
++          } else {
++            const applied = await backfillHistoricalQueueDays(db, new Date(), { dryRun: false });
++            const before = applied.before || {};
++            console.log(
++              `Historical queue backfill: open=${before.eligibleOpen ?? 0} cancel=${before.proposedCancel ?? 0} needs_review=${before.proposedNeedsReview ?? 0} closed=${applied.closed} remaining=${applied.remainingOpen}`
++            );
++          }
++        } catch (error) {
++          console.error("Historical queue backfill failed:", error.message);
+         }
+         queueDayClosureJob.start();
+       })
+diff --git a/backend/services/adminAudit.js b/backend/services/adminAudit.js
+index af70b10..4d4554c 100644
+--- a/backend/services/adminAudit.js
++++ b/backend/services/adminAudit.js
+@@ -14,6 +14,14 @@ async function writeAdminAudit(db, entry = {}) {
+     ? entry.result
+     : "success";
+ 
++  let savepoint = false;
++  try {
++    await db.query("SAVEPOINT admin_audit_write");
++    savepoint = true;
++  } catch {
++    savepoint = false;
++  }
++
+   try {
+     const response = await db.query(
+       `INSERT INTO admin_portal_audit_logs (
+@@ -35,8 +43,18 @@ async function writeAdminAudit(db, entry = {}) {
+         entry.sessionId ? String(entry.sessionId).slice(0, 120) : null,
+       ]
+     );
++    if (savepoint) {
++      await db.query("RELEASE SAVEPOINT admin_audit_write");
++    }
+     return response.rows[0] || null;
+   } catch (error) {
++    if (savepoint) {
++      try {
++        await db.query("ROLLBACK TO SAVEPOINT admin_audit_write");
++      } catch {
++        // ignore
++      }
++    }
+     if (error?.code === "42P01") {
+       return null;
+     }
+diff --git a/backend/services/queueDayClosure.js b/backend/services/queueDayClosure.js
+index 8ff1af3..4e192d8 100644
+--- a/backend/services/queueDayClosure.js
++++ b/backend/services/queueDayClosure.js
+@@ -75,24 +75,42 @@ async function listCloseableBranches(db) {
+   }
+ }
+ 
++async function withSavepoint(client, name, fn) {
++  await client.query(`SAVEPOINT ${name}`);
++  try {
++    const result = await fn();
++    await client.query(`RELEASE SAVEPOINT ${name}`);
++    return result;
++  } catch (error) {
++    try {
++      await client.query(`ROLLBACK TO SAVEPOINT ${name}`);
++    } catch {
++      // ignore
++    }
++    throw error;
++  }
++}
++
+ async function cancelLinkedAppointments(client, { appointmentIds, reason, note, cancelledBy = "system" }) {
+   const ids = [...new Set((appointmentIds || []).map((id) => Number(id)).filter((id) => Number.isSafeInteger(id) && id > 0))];
+   if (!ids.length) return 0;
+   try {
+-    const updated = await client.query(
+-      `UPDATE patient_portal_appointments AS appointment
+-       SET status = 'cancelled',
+-           cancellation_reason = $2,
+-           cancelled_at = CURRENT_TIMESTAMP,
+-           cancelled_by = $3,
+-           notes = LEFT(CONCAT_WS(E'\\n', NULLIF(appointment.notes, ''), $4::text), 1200),
+-           updated_at = CURRENT_TIMESTAMP
+-       WHERE appointment.id = ANY($1::bigint[])
+-         AND appointment.status IN ('pending', 'confirmed', 'checked_in')
+-       RETURNING id`,
+-      [ids, reason, cancelledBy, note]
+-    );
+-    return updated.rowCount;
++    return await withSavepoint(client, "eod_cancel_appt_full", async () => {
++      const updated = await client.query(
++        `UPDATE patient_portal_appointments AS appointment
++         SET status = 'cancelled',
++             cancellation_reason = $2,
++             cancelled_at = CURRENT_TIMESTAMP,
++             cancelled_by = $3,
++             notes = LEFT(CONCAT_WS(E'\\n', NULLIF(appointment.notes, ''), $4::text), 1200),
++             updated_at = CURRENT_TIMESTAMP
++         WHERE appointment.id = ANY($1::bigint[])
++           AND appointment.status IN ('pending', 'confirmed', 'checked_in')
++         RETURNING id`,
++        [ids, reason, cancelledBy, note]
++      );
++      return updated.rowCount;
++    });
+   } catch (error) {
+     if (error?.code !== "42703") throw error;
+     const updated = await client.query(
+@@ -353,13 +371,15 @@ function reviewOutcomeStatus(outcome) {
+ async function completeLinkedAppointment(client, appointmentId) {
+   if (!appointmentId) return;
+   try {
+-    await client.query(
+-      `UPDATE patient_portal_appointments
+-       SET status = 'completed', updated_at = CURRENT_TIMESTAMP
+-       WHERE id = $1
+-         AND status IN ('pending', 'confirmed', 'checked_in', 'cancelled')`,
+-      [appointmentId]
+-    );
++    await withSavepoint(client, "eod_complete_appt", async () => {
++      await client.query(
++        `UPDATE patient_portal_appointments
++         SET status = 'completed', updated_at = CURRENT_TIMESTAMP
++         WHERE id = $1
++           AND status IN ('pending', 'confirmed', 'checked_in', 'cancelled')`,
++        [appointmentId]
++      );
++    });
+   } catch (error) {
+     if (error?.code !== "42703") throw error;
+     await client.query(
+diff --git a/backend/test/queueDayClosure.test.js b/backend/test/queueDayClosure.test.js
+index f7d30fd..3ee9813 100644
+--- a/backend/test/queueDayClosure.test.js
++++ b/backend/test/queueDayClosure.test.js
+@@ -684,4 +684,43 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
+   assert.equal(afterById[String(ancientChair.id)], "needs_review");
+   const dryAgain = await backfillHistoricalQueueDays(db, manilaInstant(day, "18:53"), { dryRun: false });
+   assert.equal(dryAgain.remainingOpen, 0);
++
++  await db.query(
++    `ALTER TABLE patient_portal_appointments
++       DROP COLUMN IF EXISTS cancellation_reason,
++       DROP COLUMN IF EXISTS cancelled_at,
++       DROP COLUMN IF EXISTS cancelled_by`
++  );
++  const prodShapeAppointment = await db.query(
++    `INSERT INTO patient_portal_appointments (
++       user_id, service_id, service_name, dentist_id, dentist_name,
++       appointment_date, appointment_time, coverage_type, estimated_cost, status, branch_id
++     ) VALUES (
++       $1, 'consult', 'Consultation', $2, 'Dr. Tala Queue',
++       '2026-10-22', '09:00', 'self_pay', 500, 'confirmed', $3
++     ) RETURNING id`,
++    [String(patientB), String(dentist), mainId]
++  );
++  const prodShapeWaiting = await insertQueue({
++    status: "waiting",
++    token: "A-PROD-W",
++    at: manilaInstant("2026-10-22", "09:00"),
++    userId: patientB,
++    appointmentId: prodShapeAppointment.rows[0].id,
++  });
++  const prodShapeChair = await insertQueue({
++    status: "dentist",
++    token: "A-PROD-D",
++    at: manilaInstant("2026-10-22", "10:00"),
++    userId: patient,
++  });
++  const prodShapeApply = await backfillHistoricalQueueDays(db, manilaInstant(day, "18:54"), { dryRun: false });
++  assert.ok(prodShapeApply.closed >= 2, "missing appointment cancel columns must not abort the EOD transaction");
++  const prodShapeAfter = await db.query(
++    `SELECT id, status FROM patient_portal_queue_entries WHERE id = ANY($1::bigint[])`,
++    [[prodShapeWaiting.id, prodShapeChair.id]]
++  );
++  const prodShapeById = Object.fromEntries(prodShapeAfter.rows.map((row) => [String(row.id), row.status]));
++  assert.equal(prodShapeById[String(prodShapeWaiting.id)], "cancelled");
++  assert.equal(prodShapeById[String(prodShapeChair.id)], "needs_review");
+ });
+-- 
+2.56.1.windows.1
+
