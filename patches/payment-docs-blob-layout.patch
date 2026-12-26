@@ -1,0 +1,724 @@
+diff --git a/backend/routes/clinicalDocumentRoutes.js b/backend/routes/clinicalDocumentRoutes.js
+index ac77c63..45e04bf 100644
+--- a/backend/routes/clinicalDocumentRoutes.js
++++ b/backend/routes/clinicalDocumentRoutes.js
+@@ -5,7 +5,7 @@ const path = require("path");
+ const multer = require("multer");
+ const medicalDocuments = require("../services/medicalDocuments");
+ const clinicalDocuments = require("../services/clinicalDocuments");
+-const { rememberFromFile } = require("../services/clinicUploadBlobs");
++const { rememberFromFile, resolveStoredDocument } = require("../services/clinicUploadBlobs");
+ const { writeAdminAudit } = require("../services/adminAudit");
+ 
+ function attachClinicalDocumentRoutes(router, {
+@@ -235,9 +235,15 @@ function attachClinicalDocumentRoutes(router, {
+       const visible = filterDocuments(result.rows || [], opened);
+       if (!visible.length) return res.status(404).json({ message: "Document not found." });
+       const document = visible[0];
+-      const filePath = medicalDocuments.resolveStoredPath(uploadDirectory, document.stored_name);
+-      if (!filePath || !fs.existsSync(filePath)) {
+-        return res.status(404).json({ message: "Document file is unavailable." });
++      const resolved = await resolveStoredDocument(db, {
++        uploadDirectory,
++        storedName: document.stored_name,
++      });
++      if (!resolved) {
++        return res.status(404).json({
++          message: "File missing, please re-upload.",
++          code: "FILE_MISSING",
++        });
+       }
+       const safeName = clinicalDocuments.sanitizeOriginalName(document.original_name);
+       const mime = clinicalDocuments.ALLOWED_MIME.has(String(document.mime_type || "").toLowerCase())
+@@ -250,7 +256,8 @@ function attachClinicalDocumentRoutes(router, {
+       res.setHeader("Cache-Control", "private, no-store");
+       res.setHeader("Content-Type", mime);
+       res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${safeName}"`);
+-      return res.sendFile(filePath);
++      if (resolved.filePath) return res.sendFile(resolved.filePath);
++      return res.send(resolved.buffer);
+     } catch (error) {
+       return sendOpenedError(res, error, "Unable to download the dental document.");
+     }
+@@ -331,4 +338,67 @@ function attachClinicalDocumentRoutes(router, {
+   });
+ }
+ 
++  router.post("/patients/:id/dental-documents/:documentId/replace", acceptUpload, async (req, res) => {
++    const file = req.file || null;
++    const recordId = parseRecordId(req, res);
++    if (!recordId) {
++      if (file?.path) fs.unlink(file.path, () => {});
++      return undefined;
++    }
++    if (!file) return res.status(400).json({ message: "Choose a PDF, JPG, PNG, or WEBP file to replace this document." });
++    try {
++      const opened = await openRecord(req, recordId);
++      const linkedUserId = opened.detail.record.linkedUserId;
++      const ownerSql = linkedUserId ? "user_id = $2" : "record_id = $2";
++      const ownerValue = linkedUserId ? String(linkedUserId) : recordId;
++      const current = await db.query(
++        `SELECT id, stored_name, original_name
++         FROM patient_portal_documents
++         WHERE id = $1 AND ${ownerSql} AND document_type = ANY($3::text[])
++         LIMIT 1`,
++        [req.params.documentId, ownerValue, clinicalDocuments.DENTAL_DOCUMENT_TYPES]
++      );
++      if (!current.rows.length) {
++        fs.unlink(file.path, () => {});
++        return res.status(404).json({ message: "Document not found." });
++      }
++      const originalName = clinicalDocuments.sanitizeOriginalName(file.originalname, current.rows[0].original_name);
++      await db.query(
++        `UPDATE patient_portal_documents
++         SET stored_name = $1,
++             original_name = $2,
++             mime_type = $3,
++             byte_size = $4,
++             updated_at = CURRENT_TIMESTAMP
++         WHERE id = $5 AND ${ownerSql}`,
++        [file.filename, originalName, file.mimetype, file.size, req.params.documentId, ownerValue]
++      ).catch(async (error) => {
++        if (error.code !== "42703") throw error;
++        await db.query(
++          `UPDATE patient_portal_documents
++           SET stored_name = $1, original_name = $2, mime_type = $3, byte_size = $4
++           WHERE id = $5 AND ${ownerSql}`,
++          [file.filename, originalName, file.mimetype, file.size, req.params.documentId, ownerValue]
++        );
++      });
++      await rememberFromFile(db, {
++        relativePath: `uploads/patient-portal/${file.filename}`,
++        filePath: file.path,
++      }).catch(() => {});
++      return res.json({
++        message: "Document file replaced. History and retention dates were kept.",
++        document: {
++          id: req.params.documentId,
++          filename: originalName,
++          name: originalName,
++          mimeType: file.mimetype,
++          size: file.size,
++        },
++      });
++    } catch (error) {
++      if (file?.path) fs.unlink(file.path, () => {});
++      return sendOpenedError(res, error, "Unable to replace the document file.");
++    }
++  });
++
+ module.exports = { attachClinicalDocumentRoutes };
+diff --git a/backend/routes/dentistPortal.js b/backend/routes/dentistPortal.js
+index a984770..bf13680 100644
+--- a/backend/routes/dentistPortal.js
++++ b/backend/routes/dentistPortal.js
+@@ -6,6 +6,7 @@ const path = require("path");
+ const bcrypt = require("bcrypt");
+ const express = require("express");
+ const medicalDocuments = require("../services/medicalDocuments");
++const { resolveStoredDocument } = require("../services/clinicUploadBlobs");
+ const clinicalPatients = require("../services/clinicalPatients");
+ const branchAccess = require("../services/branchAccess");
+ const { visibleNotificationSql } = require("../services/branchNotificationScope");
+@@ -2691,10 +2692,14 @@ function createDentistPortalRouter({
+       }
+ 
+       const document = result.rows[0];
+-      const filePath = medicalDocuments.resolveStoredPath(uploadDirectory, document.stored_name);
+-      if (!filePath || !fs.existsSync(filePath)) {
+-        return res.status(404).json({ message: "Document file is unavailable." });
++      const resolved = await resolveStoredDocument(db, {
++        uploadDirectory,
++        storedName: document.stored_name,
++      });
++      if (!resolved) {
++        return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
+       }
++      const filePath = resolved.filePath;
+ 
+       const safeName = String(document.original_name || "dental-document").replace(/[\r\n"]/g, "");
+       const mime = medicalDocuments.ALLOWED_MIME.has(String(document.mime_type || "").toLowerCase())
+@@ -2707,7 +2712,9 @@ function createDentistPortalRouter({
+       res.setHeader("Cache-Control", "private, no-store");
+       res.setHeader("Content-Type", mime);
+       res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${safeName}"`);
+-      return res.sendFile(filePath);
++      if (filePath) return res.sendFile(filePath);
++      if (resolved?.buffer) return res.send(resolved.buffer);
++      return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
+     } catch (error) {
+       if (error.status) return sendAccessError(res, error, "Unable to download the medical document.");
+       console.error("Dentist medical document download error:", error.message);
+diff --git a/backend/routes/patientPortal.js b/backend/routes/patientPortal.js
+index ebabfd7..02536c6 100644
+--- a/backend/routes/patientPortal.js
++++ b/backend/routes/patientPortal.js
+@@ -8,7 +8,7 @@ const patientData = require("../services/patientData");
+ const express = require("express");
+ const jwt = require("jsonwebtoken");
+ const multer = require("multer");
+-const { rememberFromFile } = require("../services/clinicUploadBlobs");
++const { rememberFromFile, resolveStoredDocument } = require("../services/clinicUploadBlobs");
+ const { accessTokenPayload, updatePasswordHash } = require("../services/sessionRevocation");
+ const { linkClinicalRecordsToUser, listTreatmentsForVisit } = require("../services/clinicalPatients");
+ const {
+@@ -2197,12 +2197,17 @@ function createPatientPortalRouter({
+       }
+ 
+       const document = result.rows[0];
+-      const filePath = path.resolve(uploadDirectory, document.stored_name);
+-      if (path.dirname(filePath) !== path.resolve(uploadDirectory) || !fs.existsSync(filePath)) {
+-        return res.status(404).json({ message: "Document file is unavailable." });
++      const resolved = await resolveStoredDocument(db, {
++        uploadDirectory,
++        storedName: document.stored_name,
++      });
++      if (!resolved) {
++        return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
+       }
+-
+-      return res.download(filePath, document.original_name);
++      if (resolved.filePath) return res.download(resolved.filePath, document.original_name);
++      res.setHeader("Content-Type", "application/octet-stream");
++      res.setHeader("Content-Disposition", `attachment; filename="${String(document.original_name || "document").replace(/[\r\n"]/g, "")}"`);
++      return res.send(resolved.buffer);
+     } catch (error) {
+       console.error("Document download error:", error.message);
+       return res.status(500).json({ message: "Unable to download document." });
+@@ -2223,12 +2228,17 @@ function createPatientPortalRouter({
+       }
+ 
+       const document = result.rows[0];
+-      const filePath = path.resolve(uploadDirectory, document.stored_name);
+-      if (path.dirname(filePath) !== path.resolve(uploadDirectory) || !fs.existsSync(filePath)) {
+-        return res.status(404).json({ message: "Document file is unavailable." });
++      const resolved = await resolveStoredDocument(db, {
++        uploadDirectory,
++        storedName: document.stored_name,
++      });
++      if (!resolved) {
++        return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
+       }
+-
+-      return res.download(filePath, document.original_name);
++      if (resolved.filePath) return res.download(resolved.filePath, document.original_name);
++      res.setHeader("Content-Type", "application/octet-stream");
++      res.setHeader("Content-Disposition", `attachment; filename="${String(document.original_name || "document").replace(/[\r\n"]/g, "")}"`);
++      return res.send(resolved.buffer);
+     } catch (error) {
+       console.error("Patient document download error:", error.message);
+       return res.status(500).json({ message: "Unable to download document." });
+diff --git a/backend/routes/staffClinicalMutations.js b/backend/routes/staffClinicalMutations.js
+index 9e5682b..a01efe6 100644
+--- a/backend/routes/staffClinicalMutations.js
++++ b/backend/routes/staffClinicalMutations.js
+@@ -8,7 +8,7 @@ const clinicalPatients = require("../services/clinicalPatients");
+ const patientData = require("../services/patientData");
+ const recordAccess = require("../services/recordAccess");
+ const medicalDocuments = require("../services/medicalDocuments");
+-const { rememberFromFile } = require("../services/clinicUploadBlobs");
++const { rememberFromFile, resolveStoredDocument } = require("../services/clinicUploadBlobs");
+ const { writeAdminAudit } = require("../services/adminAudit");
+ const { isReviewableQueueStatus } = require("../services/queueStatuses");
+ const { finalizeNeedsReviewVisit } = require("../services/queueDayClosure");
+@@ -702,10 +702,14 @@ function attachStaffClinicalMutations(router, { db, requireStaffEligibleRecord,
+       if (origin != null && origin !== "" && String(origin) !== String(opened.branchId)) {
+         return res.status(404).json({ message: "Document not found." });
+       }
+-      const filePath = medicalDocuments.resolveStoredPath(uploadDirectory, document.stored_name);
+-      if (!filePath || !fs.existsSync(filePath)) {
+-        return res.status(404).json({ message: "Document file is unavailable." });
++      const resolved = await resolveStoredDocument(db, {
++        uploadDirectory,
++        storedName: document.stored_name,
++      });
++      if (!resolved) {
++        return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
+       }
++      const filePath = resolved.filePath;
+       const safeName = String(document.original_name || "x-ray").replace(/[\r\n"]/g, "");
+       const mime = XRAY_UPLOAD_TYPES.has(String(document.mime_type || "").toLowerCase())
+         ? document.mime_type
+@@ -717,7 +721,9 @@ function attachStaffClinicalMutations(router, { db, requireStaffEligibleRecord,
+       res.setHeader("Cache-Control", "private, no-store");
+       res.setHeader("Content-Type", mime);
+       res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${safeName}"`);
+-      return res.sendFile(filePath);
++      if (filePath) return res.sendFile(filePath);
++      if (resolved?.buffer) return res.send(resolved.buffer);
++      return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
+     } catch (error) {
+       if (error.status) return res.status(error.status).json({ message: error.message });
+       return res.status(500).json({ message: "Unable to download the x-ray." });
+@@ -758,10 +764,14 @@ function attachStaffClinicalMutations(router, { db, requireStaffEligibleRecord,
+       if (origin != null && origin !== "" && String(origin) !== String(opened.branchId)) {
+         return res.status(404).json({ message: "Document not found." });
+       }
+-      const filePath = medicalDocuments.resolveStoredPath(uploadDirectory, document.stored_name);
+-      if (!filePath || !fs.existsSync(filePath)) {
+-        return res.status(404).json({ message: "Document file is unavailable." });
++      const resolved = await resolveStoredDocument(db, {
++        uploadDirectory,
++        storedName: document.stored_name,
++      });
++      if (!resolved) {
++        return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
+       }
++      const filePath = resolved.filePath;
+       const safeName = String(document.original_name || "dental-document").replace(/[\r\n"]/g, "");
+       const mime = medicalDocuments.ALLOWED_MIME.has(String(document.mime_type || "").toLowerCase())
+         ? document.mime_type
+@@ -773,7 +783,9 @@ function attachStaffClinicalMutations(router, { db, requireStaffEligibleRecord,
+       res.setHeader("Cache-Control", "private, no-store");
+       res.setHeader("Content-Type", mime);
+       res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${safeName}"`);
+-      return res.sendFile(filePath);
++      if (filePath) return res.sendFile(filePath);
++      if (resolved?.buffer) return res.send(resolved.buffer);
++      return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
+     } catch (error) {
+       if (error.status) return res.status(error.status).json({ message: error.message });
+       return res.status(500).json({ message: "Unable to download the medical document." });
+diff --git a/backend/scripts/backfill-clinic-upload-blobs.js b/backend/scripts/backfill-clinic-upload-blobs.js
+new file mode 100644
+index 0000000..12e832e
+--- /dev/null
++++ b/backend/scripts/backfill-clinic-upload-blobs.js
+@@ -0,0 +1,81 @@
++"use strict";
++
++// One-time recovery of dental document bytes into clinic_upload_blobs.
++// Read-only on source tables. Never deletes. Default is --dry-run.
++// Pass --apply to write recovered bytes under uploads/patient-portal/<stored_name>.
++
++const fs = require("fs");
++const path = require("path");
++const db = require("../db");
++const blobs = require("../services/clinicUploadBlobs");
++
++const uploadDirectory = path.join(process.cwd(), "uploads", "patient-portal");
++
++async function main() {
++  const apply = process.argv.includes("--apply");
++  const documents = await db.query(
++    `SELECT document.id,
++            document.original_name,
++            document.stored_name,
++            document.created_at,
++            document.user_id,
++            COALESCE(record.first_name, '') AS first_name,
++            COALESCE(record.last_name, '') AS last_name
++     FROM patient_portal_documents AS document
++     LEFT JOIN clinic_patient_records AS record
++       ON record.linked_user_id::text = document.user_id::text
++     ORDER BY document.created_at DESC`
++  );
++
++  let already = 0;
++  let recovered = 0;
++  const missing = [];
++
++  for (const row of documents.rows) {
++    const normalized = `uploads/patient-portal/${path.posix.basename(String(row.stored_name || ""))}`;
++    const existing = await blobs.readBlob(db, normalized);
++    if (existing?.buffer) {
++      already += 1;
++      continue;
++    }
++    const diskPath = path.resolve(uploadDirectory, path.basename(String(row.stored_name || "")));
++    let buffer = null;
++    if (fs.existsSync(diskPath)) {
++      buffer = fs.readFileSync(diskPath);
++    } else {
++      const variant = await blobs.readBlobForStoredName(db, row.stored_name);
++      buffer = variant?.buffer || null;
++    }
++    if (!buffer || !buffer.length) {
++      missing.push({
++        file: row.original_name,
++        patient: `${row.first_name} ${row.last_name}`.trim() || row.user_id || "unknown",
++        uploaded: row.created_at,
++      });
++      continue;
++    }
++    if (apply) {
++      await blobs.rememberBlob(db, { relativePath: normalized, buffer });
++    }
++    recovered += 1;
++  }
++
++  console.log(`Documents scanned: ${documents.rows.length}`);
++  console.log(`Already in blob storage: ${already}`);
++  console.log(`${apply ? "Recovered" : "Recoverable"}: ${recovered}`);
++  console.log(`Unrecoverable: ${missing.length}`);
++  if (missing.length) {
++    console.log("Unrecoverable documents:");
++    for (const item of missing) {
++      console.log(`- ${item.file} | ${item.patient} | ${item.uploaded}`);
++    }
++  }
++  if (!apply) console.log("Dry run only. Re-run with --apply to write recovered bytes.");
++  await db.end?.();
++  process.exit(0);
++}
++
++main().catch((error) => {
++  console.error(error);
++  process.exit(1);
++});
+diff --git a/backend/services/clinicUploadBlobs.js b/backend/services/clinicUploadBlobs.js
+index e63e54d..6971fe1 100644
+--- a/backend/services/clinicUploadBlobs.js
++++ b/backend/services/clinicUploadBlobs.js
+@@ -71,6 +71,71 @@ async function readBlob(db, relativePath) {
+   }
+ }
+ 
++function blobKeyCandidates(storedName) {
++  const raw = posixRelative(storedName);
++  const base = path.posix.basename(raw);
++  const keys = [
++    raw.startsWith("uploads/") ? raw : `uploads/patient-portal/${base}`,
++    `uploads/patient-portal/${base}`,
++    `uploads/${base}`,
++    base,
++    raw,
++  ];
++  return [...new Set(keys.filter(Boolean))];
++}
++
++async function readBlobForStoredName(db, storedName) {
++  if (!db || typeof db.query !== "function") return null;
++  const base = path.posix.basename(posixRelative(storedName));
++  for (const key of blobKeyCandidates(storedName)) {
++    const hit = await readBlob(db, key);
++    if (hit) return { ...hit, key };
++  }
++  try {
++    const result = await db.query(
++      `SELECT relative_path, content, sha256, byte_size
++       FROM clinic_upload_blobs
++       WHERE relative_path = $1
++          OR relative_path LIKE $2
++          OR relative_path LIKE $3
++       ORDER BY updated_at DESC
++       LIMIT 1`,
++      [base, `%/${base}`, `%\\${base}`]
++    );
++    const row = result.rows[0];
++    if (!row?.content) return null;
++    const buffer = Buffer.isBuffer(row.content) ? row.content : Buffer.from(row.content);
++    return { buffer, sha256: row.sha256, byteSize: Number(row.byte_size), key: row.relative_path };
++  } catch (error) {
++    if (error?.code === "42P01" || error?.code === "42703") return null;
++    throw error;
++  }
++}
++
++async function resolveStoredDocument(db, { uploadDirectory, storedName }) {
++  const filePath = uploadDirectory && storedName
++    ? path.resolve(uploadDirectory, path.basename(String(storedName)))
++    : null;
++  if (filePath && fs.existsSync(filePath)) {
++    return { filePath, buffer: null, source: "disk" };
++  }
++  const blob = await readBlobForStoredName(db, storedName);
++  if (!blob?.buffer) return null;
++  if (filePath) {
++    try {
++      fs.mkdirSync(path.dirname(filePath), { recursive: true });
++      fs.writeFileSync(filePath, blob.buffer);
++    } catch {
++      /* disk restore is best-effort; the buffer is still served */
++    }
++  }
++  const normalized = `uploads/patient-portal/${path.posix.basename(posixRelative(storedName))}`;
++  if (blob.key !== normalized) {
++    await rememberBlob(db, { relativePath: normalized, buffer: blob.buffer }).catch(() => {});
++  }
++  return { filePath: fs.existsSync(filePath) ? filePath : null, buffer: blob.buffer, source: "blob" };
++}
++
+ function relativeFromAbs(cwd, absPath) {
+   return posixRelative(path.relative(cwd, absPath));
+ }
+@@ -80,6 +145,9 @@ module.exports = {
+   rememberBlob,
+   rememberFromFile,
+   readBlob,
++  readBlobForStoredName,
++  resolveStoredDocument,
++  blobKeyCandidates,
+   relativeFromAbs,
+   posixRelative,
+ };
+diff --git a/frontend/src/api.js b/frontend/src/api.js
+index 8f139a5..68754d1 100644
+--- a/frontend/src/api.js
++++ b/frontend/src/api.js
+@@ -387,6 +387,14 @@ export const api = {
+       `/staff/patients/${patientId}/dental-documents/${document.id}/download`,
+       document.filename || document.name || "dental-document"
+     ),
++  replaceStaffDentalDocument: (patientId, documentId, file) => {
++    const body = new FormData();
++    body.append("file", file);
++    return request(`/staff/patients/${patientId}/dental-documents/${documentId}/replace`, {
++      method: "POST",
++      body,
++    });
++  },
+   reviewStaffDocumentRetention: (patientId, documentId, action) =>
+     request(`/staff/patients/${patientId}/dental-documents/${documentId}/retention`, {
+       method: "PATCH",
+@@ -527,6 +535,14 @@ export const api = {
+       `/dentist/patients/${patientId}/dental-documents/${document.id}/download`,
+       document.filename || document.name || "dental-document"
+     ),
++  replaceDentistDentalDocument: (patientId, documentId, file) => {
++    const body = new FormData();
++    body.append("file", file);
++    return request(`/dentist/patients/${patientId}/dental-documents/${documentId}/replace`, {
++      method: "POST",
++      body,
++    });
++  },
+   reviewDentistDocumentRetention: (patientId, documentId, action) =>
+     request(`/dentist/patients/${patientId}/dental-documents/${documentId}/retention`, {
+       method: "PATCH",
+diff --git a/frontend/src/components/DentalDocumentPreview.jsx b/frontend/src/components/DentalDocumentPreview.jsx
+index 8f8ced8..6436785 100644
+--- a/frontend/src/components/DentalDocumentPreview.jsx
++++ b/frontend/src/components/DentalDocumentPreview.jsx
+@@ -8,10 +8,11 @@ function previewKind(mimeType, filename) {
+     return "image";
+   }
+   if (mime.includes("png") || name.endsWith(".png")) return "image";
++  if (mime.includes("webp") || name.endsWith(".webp")) return "image";
+   return null;
+ }
+ 
+-export function DentalDocumentPreview({ document, objectUrl, error, onClose, onDownload }) {
++export function DentalDocumentPreview({ document, objectUrl, error, onClose, onDownload, onReplace }) {
+   if (!document) return null;
+   const kind = previewKind(document.mimeType, document.filename || document.name);
+   const title = document.name || document.filename || "Dental document";
+@@ -27,7 +28,9 @@ export function DentalDocumentPreview({ document, objectUrl, error, onClose, onD
+     >
+       {error ? (
+         <p className="inline-alert inline-alert--error" role="alert">
+-          {error}
++          {/unavailable|missing|re-upload/i.test(error)
++            ? "File missing, please re-upload."
++            : error}
+         </p>
+       ) : null}
+       {!error && kind === "image" && objectUrl ? (
+@@ -52,6 +55,21 @@ export function DentalDocumentPreview({ document, objectUrl, error, onClose, onD
+         <button type="button" className="button button--secondary" onClick={onDownload}>
+           Download
+         </button>
++        {error && onReplace ? (
++          <label className="button button--primary">
++            Replace file
++            <input
++              type="file"
++              accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
++              hidden
++              onChange={(event) => {
++                const file = event.target.files?.[0];
++                event.target.value = "";
++                if (file) onReplace(document, file);
++              }}
++            />
++          </label>
++        ) : null}
+       </div>
+     </DentistModal>
+   );
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 1f9dc07..294d0ec 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -3909,7 +3909,77 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+ }
+ 
+ .staff-record-payments__table {
++  width: 100%;
+   min-width: 0;
++  border-collapse: collapse;
++  table-layout: fixed;
++}
++
++.staff-record-payments .table-wrap {
++  width: 100%;
++  overflow-x: auto;
++  border: 1px solid var(--border);
++  border-radius: 14px;
++  background: #fff;
++}
++
++.staff-record-payments__table th,
++.staff-record-payments__table td {
++  padding: 0.75rem 1rem;
++  border-top: 1px solid var(--border);
++  text-align: left;
++  vertical-align: middle;
++}
++
++.staff-record-payments__table th {
++  border-top: 0;
++  color: var(--text-muted);
++  background: var(--surface-muted);
++  font-size: 0.62rem;
++  font-weight: 800;
++  letter-spacing: 0.08em;
++  text-transform: uppercase;
++  white-space: nowrap;
++}
++
++.staff-record-payments__table td:nth-child(2),
++.staff-record-payments__table td:nth-child(3),
++.staff-record-payments__table th:nth-child(2),
++.staff-record-payments__table th:nth-child(3) {
++  text-align: right;
++  white-space: nowrap;
++}
++
++.staff-record-payments__table th:nth-child(1) { width: 34%; }
++.staff-record-payments__table th:nth-child(2),
++.staff-record-payments__table th:nth-child(3) { width: 16%; }
++.staff-record-payments__table th:nth-child(4) { width: 16%; }
++.staff-record-payments__table th:nth-child(5) { width: 18%; }
++
++@media (max-width: 720px) {
++  .staff-record-payments .table-wrap { overflow: visible; border: 0; }
++  .staff-record-payments__table,
++  .staff-record-payments__table tbody { display: block; width: 100%; }
++  .staff-record-payments__table thead { display: none; }
++  .staff-record-payments__table tr {
++    display: grid;
++    gap: 0.35rem;
++    padding: 0.8rem 0;
++    border-bottom: 1px solid var(--border);
++  }
++  .staff-record-payments__table td {
++    display: grid;
++    grid-template-columns: 6.5rem minmax(0, 1fr);
++    border: 0;
++    padding: 0;
++    text-align: left;
++  }
++  .staff-record-payments__table td::before {
++    content: attr(data-label);
++    color: var(--text-muted);
++    font-size: 0.62rem;
++    font-weight: 650;
++  }
+ }
+ 
+ @media (max-width: 720px) {
+@@ -4129,17 +4199,49 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+ .dentist-medical-docs .table-wrap {
+   overflow-x: auto;
+   max-width: 100%;
++  border: 1px solid var(--border);
++  border-radius: 14px;
++  background: #fff;
+ }
+ 
+ .dentist-medical-docs .data-table {
+   width: 100%;
+   min-width: 0;
++  table-layout: fixed;
++  border-collapse: collapse;
+ }
+ 
+ .dentist-medical-docs .data-table th,
+ .dentist-medical-docs .data-table td {
+-  overflow-wrap: anywhere;
+-  vertical-align: top;
++  overflow: hidden;
++  vertical-align: middle;
++  padding: 0.7rem 0.75rem;
++  border-top: 1px solid var(--border);
++}
++
++.dentist-medical-docs .data-table th {
++  border-top: 0;
++  color: var(--text-muted);
++  background: var(--surface-muted);
++  font-size: 0.62rem;
++  font-weight: 800;
++  letter-spacing: 0.06em;
++  text-transform: uppercase;
++  white-space: nowrap;
++}
++
++.dentist-medical-docs .data-table th:nth-child(1) { width: 26%; }
++.dentist-medical-docs .data-table th:nth-child(2) { width: 14%; }
++.dentist-medical-docs .data-table th:nth-child(3) { width: 12%; }
++.dentist-medical-docs .data-table th:nth-child(4) { width: 14%; }
++.dentist-medical-docs .data-table th:nth-child(5) { width: 16%; }
++.dentist-medical-docs .data-table th:nth-child(6) { width: 18%; }
++
++.dentist-xray-file__name {
++  display: block;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
+ }
+ 
+ .dental-docs-actions {
+diff --git a/frontend/src/pages/DentistRecordsPage.jsx b/frontend/src/pages/DentistRecordsPage.jsx
+index 443056b..075be10 100644
+--- a/frontend/src/pages/DentistRecordsPage.jsx
++++ b/frontend/src/pages/DentistRecordsPage.jsx
+@@ -470,6 +470,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+     payments: isStaff ? api.getStaffPatientPayments : null,
+     listXrays: isStaff ? api.getStaffXrays : api.getDentistPatientXrays,
+     uploadDocument: isStaff ? api.uploadStaffDentalDocument : api.uploadDentistDentalDocument,
++    replaceDocument: isStaff ? api.replaceStaffDentalDocument : api.replaceDentistDentalDocument,
+     viewXray: isStaff ? api.viewStaffXray : api.viewStaffDentalDocument,
+     downloadXray: isStaff ? api.downloadStaffXray : api.downloadStaffDentalDocument,
+   };
+@@ -760,6 +761,22 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+     }
+   }
+ 
++  async function replaceDentalDocument(document, file) {
++    if (!file || !detail?.patient?.id || !recordsApi.replaceDocument) return;
++    setXrayBusy(true);
++    setError("");
++    try {
++      const response = await recordsApi.replaceDocument(detail.patient.id, document.id, file);
++      setSuccess(response.message || "Document file replaced.");
++      closeDocumentPreview();
++      await refreshPatientDetail(detail.patient.id, { silent: true });
++    } catch (replaceError) {
++      setError(replaceError.message);
++    } finally {
++      setXrayBusy(false);
++    }
++  }
++
+   useEffect(() => {
+     return () => {
+       if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+@@ -2259,7 +2276,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+                         {medicalDocuments.map((document) => (
+                           <tr key={document.id} className="dentist-xray-file">
+                             <td data-label="File name">
+-                              <strong className="dentist-xray-file__name">{document.filename || document.name || "Uploaded file"}</strong>
++                              <strong className="dentist-xray-file__name" title={document.filename || document.name || "Uploaded file"}>{document.filename || document.name || "Uploaded file"}</strong>
+                             </td>
+                             <td data-label="Type">{document.category || xrayFileType(document) || "Supporting Document"}</td>
+                             <td data-label="Source">{documentSourceBadge(document)}</td>
+@@ -2482,6 +2499,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+           error={documentPreview.error}
+           onClose={closeDocumentPreview}
+           onDownload={() => downloadDentalDocument(documentPreview.document)}
++          onReplace={replaceDentalDocument}
+         />
+       ) : null}
+ 
