@@ -1,0 +1,33 @@
+diff --git a/backend/routes/clinicalDocumentRoutes.js b/backend/routes/clinicalDocumentRoutes.js
+index 45e04bf..218f4d1 100644
+--- a/backend/routes/clinicalDocumentRoutes.js
++++ b/backend/routes/clinicalDocumentRoutes.js
+@@ -336,7 +336,6 @@ function attachClinicalDocumentRoutes(router, {
+       return sendOpenedError(res, error, "Unable to update document retention.");
+     }
+   });
+-}
+ 
+   router.post("/patients/:id/dental-documents/:documentId/replace", acceptUpload, async (req, res) => {
+     const file = req.file || null;
+@@ -401,4 +400,7 @@ function attachClinicalDocumentRoutes(router, {
+     }
+   });
+ 
++}
++
++
+ module.exports = { attachClinicalDocumentRoutes };
+diff --git a/backend/services/clinicUploadBlobs.js b/backend/services/clinicUploadBlobs.js
+index 6971fe1..4dbb539 100644
+--- a/backend/services/clinicUploadBlobs.js
++++ b/backend/services/clinicUploadBlobs.js
+@@ -133,7 +133,7 @@ async function resolveStoredDocument(db, { uploadDirectory, storedName }) {
+   if (blob.key !== normalized) {
+     await rememberBlob(db, { relativePath: normalized, buffer: blob.buffer }).catch(() => {});
+   }
+-  return { filePath: fs.existsSync(filePath) ? filePath : null, buffer: blob.buffer, source: "blob" };
++  return { filePath: filePath && fs.existsSync(filePath) ? filePath : null, buffer: blob.buffer, source: "blob" };
+ }
+ 
+ function relativeFromAbs(cwd, absPath) {
