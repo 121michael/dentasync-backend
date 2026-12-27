@@ -58,6 +58,7 @@ export function AdminBackupPage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
+  const [details, setDetails] = useState(null);
   const [contents, setContents] = useState(null);
   const [contentsError, setContentsError] = useState("");
   const [contentsQuery, setContentsQuery] = useState("");
@@ -301,6 +302,8 @@ export function AdminBackupPage() {
     const blob = await response.blob();
     window.open(URL.createObjectURL(blob), "_blank", "noopener");
   }
+
+  async function openContents(backup) {
     setContentsError("");
     setContentsQuery("");
     setContents({ loading: true, backupId: backup.id, summary: backup });
@@ -312,6 +315,8 @@ export function AdminBackupPage() {
       setContentsError(requestError.message || "Contents could not be verified.");
     }
   }
+
+  async function downloadBackup(backup) {
     try {
       await api.downloadAdminBackup(backup.id, backup.fileName);
       pushToast("Backup download started.");
@@ -810,6 +815,7 @@ export function AdminBackupPage() {
           </div>
         </AdminModal>
       ) : null}
+      {recovery ? (
         <AdminModal title="Recovery workflow" onClose={() => setRecovery(null)} wide>
           <ol className="admin-backup-steps">
             <li className={recovery.step >= 1 ? "is-current" : ""}>

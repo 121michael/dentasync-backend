@@ -8163,6 +8163,8 @@ body.is-queue-display .staff-mobile-nav {
   padding: 0.45rem 0;
   border-top: 1px solid var(--line);
 }
+
+.admin-backup-meta dd {
   margin: 0.2rem 0 0;
   font-size: 0.84rem;
   font-weight: 650;
