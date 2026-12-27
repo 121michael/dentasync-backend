@@ -505,7 +505,6 @@ export function AuthPage() {
             <span className="landing-eyebrow">{isRegistration ? "Begin your care journey" : "Amethyst Dental portal"}</span>
             <h1 id="auth-intro-title">One secure portal for your family&apos;s smiles.</h1>
             <p className="auth-screen__script">Healthy beautiful smiles</p>
-            <p className="auth-screen__note">Private dental care in Quezon City, connected in one calm patient portal.</p>
             <figure className="auth-screen__scene">
               <img src="/landing/clinic-reception.jpg" alt="" />
             </figure>
