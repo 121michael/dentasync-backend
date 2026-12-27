@@ -776,7 +776,7 @@ function AdminSyncPageContent() {
       {message ? <p className="inline-alert inline-alert--success">{message}</p> : null}
       {savedRecord?.clinicalRecordId ? (
         <p>
-          <a className="text-link" href={`/admin/patient-records?focus=${encodeURIComponent(savedRecord.clinicalRecordId)}`}>
+          <a className="text-link" href={`/admin/patient-records?clinicalRecordId=${encodeURIComponent(savedRecord.clinicalRecordId)}`}>
             Open saved patient record{savedRecord.patientId ? ` (${savedRecord.patientId})` : ""}
           </a>
         </p>

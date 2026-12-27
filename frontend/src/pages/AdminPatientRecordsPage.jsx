@@ -67,6 +67,7 @@ export function AdminPatientRecordsPage() {
   const focusedRowRef = useRef(null);
   const focusHandledRef = useRef("");
   const [recordSection, setRecordSection] = useState(null);
+  const requestedClinicalRecordId = searchParams.get("clinicalRecordId") || "";
 
   const load = useCallback(async () => {
     try {
@@ -82,12 +83,27 @@ export function AdminPatientRecordsPage() {
   }, [load]);
 
   useEffect(() => {
+    if (!requestedClinicalRecordId) return;
+    let active = true;
+    api.getAdminClinicalRecord(requestedClinicalRecordId)
+      .then((result) => {
+        if (!active) return;
+        setDetail(result);
+        setRecordSection(null);
+      })
+      .catch((loadError) => {
+        if (active) pushToast(loadError.message || "Unable to load patient record.", "error");
+      });
+    return () => { active = false; };
+  }, [requestedClinicalRecordId, pushToast]);
+
+  useEffect(() => {
     const focus = searchParams.get("focus");
     if (focus) setFocusKey(focus);
   }, [searchParams]);
 
   useEffect(() => {
-    if (!focusKey || !data?.records?.length) return;
+    if (requestedClinicalRecordId || !focusKey || !data?.records?.length) return;
     if (focusHandledRef.current === focusKey) return;
     const match = data.records.find((item) =>
       matchesNotificationFocus(item, focusKey, ["id", "linkedUserId", "patientId", "recordCode"])
@@ -109,7 +125,7 @@ export function AdminPatientRecordsPage() {
       window.clearTimeout(timer);
       window.clearTimeout(clearTimer);
     };
-  }, [focusKey, data, searchParams, setSearchParams]);
+  }, [requestedClinicalRecordId, focusKey, data, searchParams, setSearchParams]);
 
   async function startExport() {
     setExportJob({ phase: "checking", records: [], total: 0, percent: null, message: "" });
@@ -174,7 +190,7 @@ export function AdminPatientRecordsPage() {
     }
   }
 
-  if (error && !data) {
+  if (error && !data && !detail) {
     const needsMigration = /migrate:clinical-records/i.test(error);
     return (
       <ErrorState
@@ -187,9 +203,9 @@ export function AdminPatientRecordsPage() {
       />
     );
   }
-  if (!data) return <LoadingState label="Loading clinical patient records…" />;
+  if (!data && !detail) return <LoadingState label="Loading clinical patient records…" />;
 
-  const records = data.records || [];
+  const records = data?.records || [];
   const record = detail?.record;
   const appointments = detail?.appointments || [];
   const treatments = detail?.treatments || [];
@@ -284,7 +300,12 @@ export function AdminPatientRecordsPage() {
                     }
                   >
                     <td><code>{listValue(item.patientId || item.recordCode || item.id)}</code></td>
-                    <td><strong>{listValue(item.fullName || item.patientName)}</strong></td>
+                    <td>
+                      <strong>{listValue(item.fullName || item.patientName)}</strong>
+                      {item.identityConflict ? (
+                        <div>Shared Patient ID · Record {item.recordCode || item.id}</div>
+                      ) : null}
+                    </td>
                     <td>{displaySex(item.gender)}</td>
                     <td>
                       <button className="button button--secondary button--compact" onClick={() => viewRecord(item)}>

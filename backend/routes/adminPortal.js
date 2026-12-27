@@ -1068,15 +1068,31 @@ function createAdminPortalRouter({
 
       let sourceDocuments = [];
       try {
-        const sources = await db.query(
-          `SELECT id, original_name, mime_type, synced_at, approved_by_name
-           FROM admin_portal_document_sync_jobs
-           WHERE linked_patient_id = $1
-             AND status = 'synced'
-             AND stored_name IS NOT NULL
-           ORDER BY synced_at DESC NULLS LAST, id DESC`,
-          [String(recordId)]
-        );
+        let sources;
+        try {
+          sources = await db.query(
+            `SELECT id, original_name, mime_type, synced_at, approved_by_name
+             FROM admin_portal_document_sync_jobs
+             WHERE linked_patient_id = $1
+               AND status = 'synced'
+               AND stored_name IS NOT NULL
+             ORDER BY synced_at DESC NULLS LAST, id DESC`,
+            [String(recordId)]
+          );
+        } catch (sourceColumnError) {
+          if (sourceColumnError.code !== "42703" || !/approved_by_name/.test(sourceColumnError.message || "")) {
+            throw sourceColumnError;
+          }
+          sources = await db.query(
+            `SELECT id, original_name, mime_type, synced_at, NULL::text AS approved_by_name
+             FROM admin_portal_document_sync_jobs
+             WHERE linked_patient_id = $1
+               AND status = 'synced'
+               AND stored_name IS NOT NULL
+             ORDER BY synced_at DESC NULLS LAST, id DESC`,
+            [String(recordId)]
+          );
+        }
         sourceDocuments = sources.rows.map((row) => ({
           id: row.id,
           originalName: row.original_name,
