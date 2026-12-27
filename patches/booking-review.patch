@@ -1,0 +1,110 @@
+diff --git a/backend/services/patientBranchBooking.js b/backend/services/patientBranchBooking.js
+index fe8553a..6be1f5e 100644
+--- a/backend/services/patientBranchBooking.js
++++ b/backend/services/patientBranchBooking.js
+@@ -603,7 +603,11 @@ async function rescheduleBooking(db, { current, appointmentDate, appointmentTime
+   try {
+     await client.query("BEGIN");
+     open = true;
+-    await lockBookingDay(client, branchId, appointmentDate);
++    const oldDate = String(current.appointment_date || "").slice(0, 10);
++    const dates = [oldDate, String(appointmentDate)].filter(Boolean).sort();
++    for (const day of dates) {
++      await lockBookingDay(client, branchId, day);
++    }
+     await assertPlaceAvailable(client, {
+       branchId,
+       date: appointmentDate,
+diff --git a/frontend/src/components/RescheduleAppointmentModal.jsx b/frontend/src/components/RescheduleAppointmentModal.jsx
+index e104fcf..c032ae9 100644
+--- a/frontend/src/components/RescheduleAppointmentModal.jsx
++++ b/frontend/src/components/RescheduleAppointmentModal.jsx
+@@ -124,13 +124,15 @@ export function RescheduleAppointmentModal({ appointment, busy, error, onClose,
+               className={`time-slot ${time === slot.time ? "is-selected" : ""} ${!slot.bookable ? "is-full" : ""}`}
+               disabled={!slot.bookable || busy}
+               aria-disabled={!slot.bookable}
+-              title={!slot.bookable ? "This time slot is fully booked" : undefined}
++              title={!slot.bookable ? "Fully booked" : undefined}
+               onClick={() => {
+                 if (!slot.bookable) return;
+                 setTime(slot.time);
+               }}
+             >
+-              <Clock3 size={15} /> {displayTime(slot.time)}
++              <Clock3 size={15} />
++              <span>{displayTime(slot.time)}</span>
++              {!slot.bookable ? <span className="time-slot__status">Fully booked</span> : null}
+             </button>
+           ))}
+         </div>
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 69fa1e6..59e7f3b 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -3227,14 +3227,28 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+ 
+ .time-slot.is-full,
+ .time-slot:disabled {
+-  color: var(--muted);
+-  background: var(--surface-muted, #efeaf6);
+-  border-color: var(--border);
+-  opacity: 0.55;
++  color: #8d8499;
++  background: #efeaf4;
++  border-color: #ddd6e6;
++  opacity: 1;
+   cursor: not-allowed;
+   box-shadow: none;
+ }
+ 
++.time-slot.is-full {
++  flex-direction: column;
++  gap: 0.05rem;
++  padding-top: 0.35rem;
++  padding-bottom: 0.3rem;
++}
++
++.time-slot__status {
++  font-size: 0.62rem;
++  font-weight: 750;
++  letter-spacing: 0.01em;
++  color: #7a7088;
++}
++
+ .coverage-options {
+   display: grid;
+   gap: 0.6rem;
+diff --git a/frontend/src/pages/AppointmentsPage.jsx b/frontend/src/pages/AppointmentsPage.jsx
+index f5784d5..4c9a57e 100644
+--- a/frontend/src/pages/AppointmentsPage.jsx
++++ b/frontend/src/pages/AppointmentsPage.jsx
+@@ -1274,6 +1274,11 @@ export function AppointmentsPage() {
+           <p className="inline-alert inline-alert--error" role="alert">
+             {bookingLimits.cancelBlockedMessage}
+           </p>
++        ) : bookingLimits?.patientCancellationLimit ? (
++          <p className="muted-copy" role="status">
++            {Math.max(0, bookingLimits.patientCancellationLimit - (bookingLimits.patientCancellationCount || 0))} of{" "}
++            {bookingLimits.patientCancellationLimit} cancellations remaining.
++          </p>
+         ) : null}
+         {error ? <p className="inline-alert inline-alert--error">{error}</p> : null}
+         {success ? (
+@@ -1750,13 +1755,15 @@ export function AppointmentsPage() {
+                         aria-pressed={form.appointmentTime === slot.time}
+                         disabled={!slot.bookable}
+                         aria-disabled={!slot.bookable}
+-                        title={!slot.bookable ? "This time slot is fully booked" : undefined}
++                        title={!slot.bookable ? "Fully booked" : undefined}
+                         onClick={() => {
+                           if (!slot.bookable) return;
+                           setForm((current) => ({ ...current, appointmentTime: slot.time }));
+                         }}
+                       >
+-                        <Clock3 size={15} /> {displayTime(slot.time)}
++                        <Clock3 size={15} />
++                        <span>{displayTime(slot.time)}</span>
++                        {!slot.bookable ? <span className="time-slot__status">Fully booked</span> : null}
+                       </button>
+                     ))}
+                   </div>
