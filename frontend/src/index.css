@@ -15728,15 +15728,16 @@ body.is-queue-display .fab-menu {
     order: 2;
   }
 
-  .auth-screen__steps,
-  .auth-screen__features {
-    display: grid;
-    order: 3;
-    margin-top: 0.25rem;
-  }
-
   .auth-screen__header .brand-mark__text small {
     display: block;
+  }
+}
+
+@media (max-width: 700px) {
+  .auth-screen__steps,
+  .auth-screen__features {
+    display: none;
+    margin: 0;
   }
 }
 
