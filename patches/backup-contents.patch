@@ -1,0 +1,396 @@
+diff --git a/backend/routes/adminBackup.js b/backend/routes/adminBackup.js
+index db2aefd..2ff4a1a 100644
+--- a/backend/routes/adminBackup.js
++++ b/backend/routes/adminBackup.js
+@@ -191,6 +191,19 @@ function attachAdminBackupRoutes(router, { db }) {
+     }
+   });
+ 
++  router.get("/backups/:id/contents", async (req, res) => {
++    try {
++      const id = stringValue(req.params.id, 80);
++      const contents = await backups.describeBackupContents(id);
++      if (!contents) {
++        return res.status(404).json({ message: "Backup not found." });
++      }
++      return res.json({ contents });
++    } catch (error) {
++      return sendServiceError(res, error, "Unable to read backup contents.");
++    }
++  });
++
+   router.get("/backups/:id/download", async (req, res) => {
+     try {
+       const id = stringValue(req.params.id, 80);
+diff --git a/backend/services/backupRecovery.js b/backend/services/backupRecovery.js
+index a2424d3..6ab62e4 100644
+--- a/backend/services/backupRecovery.js
++++ b/backend/services/backupRecovery.js
+@@ -261,6 +261,112 @@ function pitrStatus(env = process.env) {
+   };
+ }
+ 
++const BACKUP_CONTENT_CATEGORIES = [
++  { id: "patients", label: "Patient records", test: (name) => /patient|users|dependent/.test(name) && !/staff|dentist/.test(name) },
++  { id: "appointments", label: "Appointments", test: (name) => /appointment|schedule/.test(name) },
++  { id: "treatments", label: "Dental records and treatment history", test: (name) => /treatment|dental_chart|chart/.test(name) },
++  { id: "prescriptions", label: "Prescriptions", test: (name) => /prescription/.test(name) },
++  { id: "billing", label: "Billing and payments", test: (name) => /invoice|payment|billing|receipt/.test(name) },
++  { id: "documents", label: "Dental documents", test: (name) => /document/.test(name) },
++  { id: "images", label: "X-rays and uploaded images", test: (name) => /upload|blob|xray|image/.test(name) },
++  { id: "staff", label: "Clinic staff and dentists", test: (name) => /staff|dentist/.test(name) },
++  { id: "branches", label: "Branch management", test: (name) => /branch/.test(name) },
++  { id: "queue", label: "Queue records", test: (name) => /queue/.test(name) },
++  { id: "rfid", label: "RFID records", test: (name) => /rfid/.test(name) },
++  { id: "notifications", label: "Notifications", test: (name) => /notification|sms/.test(name) },
++];
++
++function fileKind(name = "") {
++  const ext = String(name).split(".").pop().toLowerCase();
++  if (["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) return "image";
++  if (ext === "pdf") return "pdf";
++  return ext || "file";
++}
++
++function safeFileEntry(file = {}) {
++  return {
++    fileName: file.relativePath || file.storedName || file.fileName || "unknown",
++    fileType: fileKind(file.relativePath || file.storedName || file.fileName || ""),
++    byteSize: Number(file.byteSize || file.size || 0) || null,
++    status: file.reason || file.included === false ? "missing" : "included",
++    reason: file.reason || null,
++    previewAvailable: Boolean(file.contentBase64 || file.previewAvailable),
++  };
++}
++
++function buildBackupContents(row = {}) {
++  const isDump = row.archive_format === ARCHIVE_FORMAT || String(row.file_name || "").toLowerCase().endsWith(".dump");
++  const dumpManifest = typeof row.dump_manifest === "string"
++    ? JSON.parse(row.dump_manifest || "{}")
++    : (row.dump_manifest || {});
++  let archivePayload = null;
++  if (row.payload) {
++    try {
++      const raw = Buffer.isBuffer(row.payload) ? row.payload : Buffer.from(row.payload);
++      archivePayload = gunzipJson(unwrapArchive(raw));
++    } catch {
++      archivePayload = null;
++    }
++  }
++
++  const storedCounts = dumpManifest.rowCounts || archivePayload?.rowCounts || null;
++  const tableNames = Array.isArray(row.table_names) && row.table_names.length
++    ? row.table_names
++    : Object.keys(storedCounts || {});
++  const countsVerified = Boolean(storedCounts);
++  const categories = BACKUP_CONTENT_CATEGORIES.map((category) => ({
++    id: category.id,
++    label: category.label,
++    tables: [],
++    recordCount: 0,
++    countStatus: countsVerified ? "included" : "unknown",
++  }));
++  const other = { id: "other", label: "Other application data included in the backup", tables: [], recordCount: 0, countStatus: countsVerified ? "included" : "unknown" };
++
++  for (const name of tableNames) {
++    const count = countsVerified ? Number(storedCounts[name] || 0) : null;
++    const entry = { table: name, recordCount: count, countStatus: countsVerified ? "included" : "unknown" };
++    const match = BACKUP_CONTENT_CATEGORIES.find((rule) => rule.test(name));
++    const target = match ? categories.find((item) => item.id === match.id) : other;
++    target.tables.push(entry);
++    if (countsVerified) target.recordCount += count;
++  }
++
++  const rawFiles = Array.isArray(row.file_manifest)
++    ? row.file_manifest
++    : Array.isArray(archivePayload?.files?.included)
++      ? [...archivePayload.files.included, ...(archivePayload.files.omitted || [])]
++      : [];
++  const files = rawFiles
++    .filter((file) => file && file.kind !== "coverage")
++    .map(safeFileEntry);
++  const missingFiles = files.filter((file) => file.status === "missing");
++  const includedFiles = files.filter((file) => file.status === "included");
++
++  return {
++    backupId: row.id,
++    createdAt: row.created_at || row.finished_at || null,
++    format: isDump ? ".dump" : ".dsb",
++    byteSize: Number(row.byte_size || 0),
++    tableCount: Number(row.table_count || tableNames.length || 0),
++    recordCount: countsVerified
++      ? Object.values(storedCounts).reduce((sum, value) => sum + Number(value || 0), 0)
++      : Number(row.row_count || 0) || null,
++    includedFileCount: includedFiles.length,
++    missingFileCount: missingFiles.length,
++    verificationStatus: row.verified_at ? "archive_checksum" : row.status === "success" ? "checksum_only" : "unverified",
++    restoreTestStatus: row.recovery_stage === STAGE_RESTORED ? "passed" : "not_run",
++    countsSource: countsVerified ? (dumpManifest.rowCounts ? "dump_manifest" : "archive_payload") : "unavailable",
++    limitation: isDump
++      ? "This .dump contains database tables only. Separately stored X-rays, PDFs, and images are not included."
++      : countsVerified
++        ? null
++        : "Per-table counts could not be verified from this archive. Live database counts are not shown.",
++    categories: [...categories, other].filter((item) => item.tables.length),
++    files,
++    readOnly: true,
++  };
++}
+ function publicBackup(row) {
+   if (!row) return null;
+   const pipeline = row.pipeline_status || (row.status === "success" ? "completed" : row.status === "failed" ? "failed" : row.status);
+@@ -1390,6 +1496,11 @@ function createBackupRecoveryService({
+     };
+   }
+ 
++  async function describeBackupContents(id) {
++    const row = await getBackupRow(id, { includePayload: true });
++    if (!row) return null;
++    return buildBackupContents(row);
++  }
+   async function getBackupRow(id, { includePayload = false } = {}) {
+     const columns = includePayload
+       ? "*"
+@@ -2392,6 +2503,7 @@ function createBackupRecoveryService({
+     createPostgresDump,
+     testRestorePostgresDump,
+     getBackupRow,
++    describeBackupContents,
+     publicBackup,
+     parseAndValidatePayload,
+     validateBackup,
+@@ -2477,6 +2589,7 @@ module.exports = {
+   applySecretPolicy,
+   wrapArchive,
+   unwrapArchive,
++  buildBackupContents,
+   createBackupRecoveryService,
+   createBackupScheduleJob,
+   createInternalBackupCronHandler,
+diff --git a/backend/test/backupContents.test.js b/backend/test/backupContents.test.js
+new file mode 100644
+index 0000000..c9115f3
+--- /dev/null
++++ b/backend/test/backupContents.test.js
+@@ -0,0 +1,61 @@
++"use strict";
++
++const assert = require("node:assert/strict");
++const test = require("node:test");
++const { buildBackupContents, gzipJson } = require("../services/backupRecovery");
++
++test("dump contents come from the stored manifest, not live counts", () => {
++  const contents = buildBackupContents({
++    id: "dump-1",
++    archive_format: "pg_dump_custom",
++    file_name: "clinic.dump",
++    byte_size: 1200,
++    table_count: 2,
++    row_count: 5,
++    table_names: ["clinic_patient_records", "appointments"],
++    dump_manifest: { rowCounts: { clinic_patient_records: 3, appointments: 2 } },
++    status: "success",
++    created_at: "2026-12-27T00:00:00.000Z",
++  });
++  assert.equal(contents.format, ".dump");
++  assert.equal(contents.recordCount, 5);
++  assert.equal(contents.countsSource, "dump_manifest");
++  assert.match(contents.limitation, /X-rays/);
++  const patients = contents.categories.find((item) => item.id === "patients");
++  assert.equal(patients.recordCount, 3);
++});
++
++test("dsb contents use archive payload counts and flag missing files", () => {
++  const payload = gzipJson({
++    rowCounts: { clinic_patient_records: 1, queue_entries: 4 },
++    files: { included: [], omitted: [] },
++  });
++  const contents = buildBackupContents({
++    id: "dsb-1",
++    file_name: "clinic.dsb",
++    byte_size: 800,
++    table_names: ["clinic_patient_records", "queue_entries"],
++    payload,
++    file_manifest: [
++      { relativePath: "uploads/xray.png", byteSize: 100, included: true },
++      { relativePath: "uploads/missing.pdf", byteSize: 0, reason: "missing_referenced_file" },
++    ],
++    status: "success",
++  });
++  assert.equal(contents.format, ".dsb");
++  assert.equal(contents.includedFileCount, 1);
++  assert.equal(contents.missingFileCount, 1);
++  assert.equal(contents.files[1].status, "missing");
++  assert.equal(contents.files[1].reason, "missing_referenced_file");
++});
++
++test("unreadable backup reports unverified counts", () => {
++  const contents = buildBackupContents({
++    id: "bad-1",
++    file_name: "clinic.dsb",
++    table_names: ["users"],
++    payload: Buffer.from("not-a-backup"),
++  });
++  assert.equal(contents.countsSource, "unavailable");
++  assert.match(contents.limitation, /could not be verified/);
++});
+diff --git a/frontend/src/api.js b/frontend/src/api.js
+index 68754d1..cd927b2 100644
+--- a/frontend/src/api.js
++++ b/frontend/src/api.js
+@@ -782,7 +782,7 @@ export const api = {
+   downloadAdminExport: (report) =>
+     download(`/admin/export/${encodeURIComponent(report)}`, `${report}-export.csv`),
+   getAdminBackups: () => request("/admin/backups"),
+-  getAdminBackup: (id) => request(`/admin/backups/${encodeURIComponent(id)}`),
++  getAdminBackupContents: (id) => request(`/admin/backups/${encodeURIComponent(id)}/contents`),
+   createAdminBackup: () => request("/admin/backups", { method: "POST" }),
+   createAdminPostgresBackup: () => request("/admin/backups/postgres", { method: "POST" }),
+   testRestoreAdminDump: (id) =>
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index be6db77..580251c 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -8135,7 +8135,34 @@ body.is-queue-display .staff-mobile-nav {
+   text-transform: uppercase;
+   letter-spacing: 0.06em;
+ }
+-.admin-backup-meta dd {
++.backup-contents__category {
++  margin: 0.6rem 0;
++  padding: 0.6rem 0.8rem;
++  border: 1px solid var(--line);
++  border-radius: 12px;
++}
++
++.backup-contents__category summary {
++  cursor: pointer;
++  font-weight: 700;
++}
++
++.backup-contents__files {
++  display: grid;
++  gap: 0.4rem;
++  margin: 0.6rem 0 0;
++  padding: 0;
++  list-style: none;
++}
++
++.backup-contents__files li {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 0.45rem 0.8rem;
++  align-items: center;
++  padding: 0.45rem 0;
++  border-top: 1px solid var(--line);
++}
+   margin: 0.2rem 0 0;
+   font-size: 0.84rem;
+   font-weight: 650;
+diff --git a/frontend/src/pages/AdminBackupPage.jsx b/frontend/src/pages/AdminBackupPage.jsx
+index 43195c0..5c03db3 100644
+--- a/frontend/src/pages/AdminBackupPage.jsx
++++ b/frontend/src/pages/AdminBackupPage.jsx
+@@ -58,7 +58,9 @@ export function AdminBackupPage() {
+   const [data, setData] = useState(null);
+   const [error, setError] = useState("");
+   const [busy, setBusy] = useState("");
+-  const [details, setDetails] = useState(null);
++  const [contents, setContents] = useState(null);
++  const [contentsError, setContentsError] = useState("");
++  const [contentsQuery, setContentsQuery] = useState("");
+   const [recovery, setRecovery] = useState(null);
+   const [restorePhrase, setRestorePhrase] = useState("");
+   const [schedule, setSchedule] = useState("manual");
+@@ -287,7 +289,18 @@ export function AdminBackupPage() {
+     }
+   }
+ 
+-  async function downloadBackup(backup) {
++  async function openContents(backup) {
++    setContentsError("");
++    setContentsQuery("");
++    setContents({ loading: true, backupId: backup.id, summary: backup });
++    try {
++      const response = await api.getAdminBackupContents(backup.id);
++      setContents({ loading: false, ...response.contents });
++    } catch (requestError) {
++      setContents({ loading: false, backupId: backup.id });
++      setContentsError(requestError.message || "Contents could not be verified.");
++    }
++  }
+     try {
+       await api.downloadAdminBackup(backup.id, backup.fileName);
+       pushToast("Backup download started.");
+@@ -585,6 +598,9 @@ export function AdminBackupPage() {
+                         <button type="button" className="button button--secondary button--compact" onClick={() => setDetails(backup)}>
+                           <Eye size={14} /> Details
+                         </button>
++                        <button type="button" className="button button--secondary button--compact" onClick={() => openContents(backup)}>
++                          View Contents
++                        </button>
+                         <button
+                           type="button"
+                           className="button button--secondary button--compact"
+@@ -725,7 +741,60 @@ export function AdminBackupPage() {
+         </AdminModal>
+       ) : null}
+ 
+-      {recovery ? (
++      {contents ? (
++        <AdminModal title="Backup contents" onClose={() => setContents(null)} wide>
++          {contents.loading ? <LoadingState label="Reading this backup…" /> : null}
++          {contentsError ? <ErrorState message={contentsError} /> : null}
++          {!contents.loading ? (
++            <>
++              <dl className="admin-backup-meta">
++                <div><dt>Backup ID</dt><dd>{contents.backupId}</dd></div>
++                <div><dt>Created</dt><dd>{formatAdminDateTime(contents.createdAt)}</dd></div>
++                <div><dt>Format</dt><dd>{contents.format || "unknown"}</dd></div>
++                <div><dt>Size</dt><dd>{bytesLabel(contents.byteSize)}</dd></div>
++                <div><dt>Tables</dt><dd>{contents.tableCount ?? "unknown"}</dd></div>
++                <div><dt>Records</dt><dd>{contents.recordCount ?? "unknown"}</dd></div>
++                <div><dt>Included files</dt><dd>{contents.includedFileCount ?? 0}</dd></div>
++                <div><dt>Missing files</dt><dd>{contents.missingFileCount ?? 0}</dd></div>
++                <div><dt>Verification</dt><dd>{contents.verificationStatus || "unverified"}</dd></div>
++                <div><dt>Restore test</dt><dd>{contents.restoreTestStatus || "not_run"}</dd></div>
++              </dl>
++              {contents.limitation ? <p className="muted">{contents.limitation}</p> : null}
++              {(contents.categories || []).map((category) => (
++                <details key={category.id} className="backup-contents__category">
++                  <summary>{category.label} · {category.countStatus === "unknown" ? "count unknown" : `${category.recordCount} records`}</summary>
++                  <ul>
++                    {category.tables.map((table) => (
++                      <li key={table.table}>{table.table}: {table.countStatus === "unknown" ? "not verified" : table.recordCount}</li>
++                    ))}
++                  </ul>
++                </details>
++              ))}
++              <label className="field">
++                <span>Search files</span>
++                <input value={contentsQuery} onChange={(event) => setContentsQuery(event.target.value)} placeholder="File name" />
++              </label>
++              <ul className="backup-contents__files">
++                {(contents.files || [])
++                  .filter((file) => file.fileName.toLowerCase().includes(contentsQuery.toLowerCase()))
++                  .map((file) => (
++                    <li key={file.fileName}>
++                      <strong>{file.fileName}</strong>
++                      <span>{file.fileType}</span>
++                      <span>{file.byteSize ? bytesLabel(file.byteSize) : "size unknown"}</span>
++                      <span className={`admin-status ${file.status === "missing" ? "admin-status--interrupted" : ""}`}>{file.status}</span>
++                      {file.reason ? <span>{file.reason}</span> : null}
++                    </li>
++                  ))}
++              </ul>
++              {!(contents.files || []).length ? <p className="muted">No file manifest was stored in this backup.</p> : null}
++            </>
++          ) : null}
++          <div className="admin-modal__actions">
++            <button type="button" className="button button--secondary" onClick={() => setContents(null)}>Close</button>
++          </div>
++        </AdminModal>
++      ) : null}
+         <AdminModal title="Recovery workflow" onClose={() => setRecovery(null)} wide>
+           <ol className="admin-backup-steps">
+             <li className={recovery.step >= 1 ? "is-current" : ""}>
