@@ -67,8 +67,12 @@ export function FloatingCircleMenu({ groups, items, onNavigate, hidden = false }
     function onKey(event) {
       if (event.key === "Escape") setOpen(false);
     }
+    document.body.classList.add("fab-menu-open");
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      document.body.classList.remove("fab-menu-open");
+      window.removeEventListener("keydown", onKey);
+    };
   }, [open]);
 
   function closeMenu() {
