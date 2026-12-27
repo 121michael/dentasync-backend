@@ -1,0 +1,31 @@
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 75565bd..5e7c9a2 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -13700,11 +13700,11 @@ body.is-queue-display .fab-menu {
+   .role-bottom-dock--compact {
+     position: fixed;
+     z-index: 26;
+-    right: max(0.7rem, env(safe-area-inset-right, 0px));
++    right: 0;
+     bottom: calc(0.7rem + env(safe-area-inset-bottom, 0px));
+-    left: auto;
++    left: 0;
+     display: flex;
+-    justify-content: flex-end;
++    justify-content: center;
+     width: auto;
+     pointer-events: none;
+   }
+@@ -13797,8 +13797,9 @@ body.is-queue-display .fab-menu {
+   }
+ }
+ 
+-@media (max-width: 600px), (max-width: 980px) and (max-height: 500px) and (pointer: coarse) {
+-  body:has(.portal-shell) .role-bottom-dock--compact {
++@media (max-width: 980px) {
++  .role-bottom-dock--wide,
++  .role-bottom-dock--compact {
+     right: 0;
+     left: 0;
+     width: auto;
