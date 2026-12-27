@@ -11,6 +11,7 @@ const ARCHIVE_ROLES = [
   { id: "staff", label: "Clinic Staff" },
   { id: "dentist", label: "Dentists" },
   { id: "patient", label: "Patients" },
+  { id: "suspended", label: "Suspended" },
 ];
 
 function categoryLabel(value) {
@@ -65,6 +66,29 @@ export function AdminArchivedPage() {
     setSearchParams(next, { replace: true });
   }
 
+  async function unsuspendUser(user) {
+    if (actionBusyId) return;
+    const name = user.fullName || user.email;
+    const ok = await confirm({
+      title: "Unsuspend Account",
+      message: `Unsuspend ${name}? The account will be approved, removed from Archived Records, and returned to Manage Users → Patients → Approved. Patient records are kept.`,
+      confirmLabel: "Unsuspend Account",
+      tone: "primary",
+    });
+    if (!ok) return;
+    setActionBusyId(`${user.id}:unsuspend`);
+    try {
+      const response = await api.updateAdminAccountLifecycle(user.id, "unsuspend");
+      pushToast(response.message || `${name} was unsuspended and approved.`);
+      if (detail?.id === user.id) setDetail(null);
+      await load();
+    } catch (unsuspendError) {
+      pushToast(unsuspendError.message || "Unable to unsuspend this account.", "error");
+    } finally {
+      setActionBusyId("");
+    }
+  }
+
   async function restoreUser(user) {
     if (actionBusyId) return;
     const name = user.fullName || user.email;
@@ -82,13 +106,13 @@ export function AdminArchivedPage() {
         : "active Clinic Staff category in Manage User";
     const staysSuspended = String(user.originalStatus || user.status || "").toLowerCase() === "suspended";
     const ok = await confirm({
-      title,
+      title: staysSuspended ? "Restore and approve" : title,
       message: staysSuspended
-        ? `Restore ${name}? The account will return to Manage Users under Suspended and will not be reactivated.`
+        ? `Restore ${name}? The account will be approved, removed from Archived Records, and returned to Manage Users → Patients → Approved.`
         : `Are you sure you want to restore this ${
             isPatient ? "patient" : isDentist ? "dentist" : "clinic staff"
           } account? The account will be moved back to the ${destination}.`,
-      confirmLabel: "Restore Account",
+      confirmLabel: staysSuspended ? "Restore and approve" : "Restore Account",
       tone: "primary",
     });
     if (!ok) return;
@@ -137,7 +161,9 @@ export function AdminArchivedPage() {
       ? "Archived Clinic Staff"
       : archiveRole === "dentist"
         ? "Archived Dentists"
-        : "Archived Patients";
+        : archiveRole === "suspended"
+          ? "Suspended Patients"
+          : "Archived Patients";
   const records = data.records || [];
 
   return (
@@ -148,8 +174,9 @@ export function AdminArchivedPage() {
             <span className="eyebrow">Archive Records</span>
             <h2>{heading}</h2>
             <p>
-              Restore moves the account back to Manage Users. A suspended account stays suspended and is not
-              reactivated. Permanent delete cannot be undone.
+              {archiveRole === "suspended"
+                ? "Suspended patient accounts are listed here. Unsuspend approves the account and returns it to Manage Users → Patients → Approved. Restore does the same for a suspended patient."
+                : "Restore moves the account back to Manage Users. Restoring a suspended patient also approves it. Permanent delete cannot be undone."}
             </p>
           </div>
         </div>
@@ -181,9 +208,11 @@ export function AdminArchivedPage() {
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               placeholder={
-                archiveRole === "patient"
-                  ? "Search archived patients by name, email, or Patient ID"
-                  : `Search archived ${archiveRole} accounts`
+                archiveRole === "suspended"
+                  ? "Search suspended patients by name, email, or Patient ID"
+                  : archiveRole === "patient"
+                    ? "Search archived patients by name, email, or Patient ID"
+                    : `Search archived ${archiveRole} accounts`
               }
             />
           </label>
@@ -195,33 +224,48 @@ export function AdminArchivedPage() {
             <table className="admin-table">
               <thead>
                 <tr>
-                  {archiveRole === "patient" ? <th>Patient ID</th> : null}
+                  {archiveRole === "patient" || archiveRole === "suspended" ? <th>Patient ID</th> : null}
                   <th>Name</th>
-                  {archiveRole === "patient" ? <th>Category</th> : <th>Email</th>}
-                  <th>Original Status</th>
-                  <th>Archived Date</th>
+                  {archiveRole === "suspended" ? <th>Email</th> : archiveRole === "patient" ? <th>Category</th> : <th>Email</th>}
+                  {archiveRole === "suspended" ? <th>Suspension date</th> : <th>Original Status</th>}
+                  {archiveRole === "suspended" ? null : <th>Archived Date</th>}
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {records.map((user) => (
                   <tr key={user.id}>
-                    {archiveRole === "patient" ? (
+                    {archiveRole === "patient" || archiveRole === "suspended" ? (
                       <td><code>{user.patientId || user.id}</code></td>
                     ) : null}
                     <td><strong>{user.fullName}</strong></td>
-                    {archiveRole === "patient" ? (
+                    {archiveRole === "suspended" ? (
+                      <td>{user.email || "—"}</td>
+                    ) : archiveRole === "patient" ? (
                       <td>{categoryLabel(user.patientCategory)}</td>
                     ) : (
                       <td>{user.email}</td>
                     )}
-                    <td><AdminStatusBadge status={user.originalStatus || user.status} /></td>
-                    <td>{formatAdminDate(user.archivedAt)}</td>
+                    {archiveRole === "suspended" ? (
+                      <td>{formatAdminDate(user.suspensionDate || user.archivedAt)}</td>
+                    ) : (
+                      <td><AdminStatusBadge status={user.originalStatus || user.status} /></td>
+                    )}
+                    {archiveRole === "suspended" ? null : <td>{formatAdminDate(user.archivedAt)}</td>}
                     <td>
                       <div className="admin-row-actions">
                         <button className="button button--secondary button--compact" onClick={() => setDetail(user)}>
                           <Eye size={14} /> View
                         </button>
+                        {archiveRole === "suspended" ? (
+                          <button
+                            className="button button--primary button--compact"
+                            disabled={Boolean(actionBusyId)}
+                            onClick={() => unsuspendUser(user)}
+                          >
+                            Unsuspend Account
+                          </button>
+                        ) : null}
                         <button
                           className="button button--primary button--compact"
                           disabled={Boolean(actionBusyId)}
@@ -246,11 +290,13 @@ export function AdminArchivedPage() {
         ) : (
           <EmptyState
             title={
-              archiveRole === "patient"
-                ? "No archived patients"
-                : archiveRole === "dentist"
-                  ? "No archived dentists"
-                  : "No archived clinic staff"
+              archiveRole === "suspended"
+                ? "No suspended patients"
+                : archiveRole === "patient"
+                  ? "No archived patients"
+                  : archiveRole === "dentist"
+                    ? "No archived dentists"
+                    : "No archived clinic staff"
             }
             detail="Archived accounts in this category will appear here."
           />
@@ -270,7 +316,7 @@ export function AdminArchivedPage() {
               <p><small>Category</small><strong>{categoryLabel(detail.patientCategory)}</strong></p>
             ) : null}
             <p><small>Original status</small><strong className="capitalize">{detail.originalStatus || detail.status}</strong></p>
-            <p><small>Archived date</small><strong>{formatAdminDate(detail.archivedAt)}</strong></p>
+            <p><small>Suspension date</small><strong>{formatAdminDate(detail.suspensionDate || detail.archivedAt)}</strong></p>
           </div>
         </AdminModal>
       ) : null}
