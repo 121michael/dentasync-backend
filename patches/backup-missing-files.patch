@@ -1,0 +1,184 @@
+diff --git a/backend/services/backupFiles.js b/backend/services/backupFiles.js
+index 1958536..37fb334 100644
+--- a/backend/services/backupFiles.js
++++ b/backend/services/backupFiles.js
+@@ -11,7 +11,7 @@ const {
+   commitStagedRestoreFiles,
+   abortStagedRestoreFiles,
+ } = require("./backupRestorePaths");
+-const { rememberBlob, rememberFromFile, readBlob } = require("./clinicUploadBlobs");
++const { rememberBlob, rememberFromFile, readBlob, readBlobForStoredName } = require("./clinicUploadBlobs");
+ 
+ const DEFAULT_ROOTS = [
+   { name: "prescriptions", relative: path.join("uploads", "prescriptions") },
+@@ -175,15 +175,26 @@ async function listReferencedUploads(db, { cwd = process.cwd(), roots = DEFAULT_
+         }
+       }
+       if (!resolved) {
+-        const guessed = posixJoin(
+-          source.roots[0] ? path.join("uploads", source.roots[0], path.basename(stored)) : stored
+-        );
+-        const blob = await readBlob(db, guessed);
++        for (const root of roots) {
++          const candidate = path.join(cwd, root.relative, path.basename(stored));
++          if (fs.existsSync(candidate)) {
++            resolved = {
++              root: root.name,
++              full: candidate,
++              relativePath: posixJoin(root.relative, path.basename(stored)),
++            };
++            break;
++          }
++        }
++      }
++      if (!resolved) {
++        const blob = await readBlobForStoredName(db, stored);
+         if (blob?.buffer?.length) {
++          const relativePath = blob.key || posixJoin(source.roots[0] ? path.join("uploads", source.roots[0], path.basename(stored)) : stored);
+           resolved = {
+             root: source.roots[0],
+             full: null,
+-            relativePath: guessed,
++            relativePath,
+             buffer: blob.buffer,
+             fromBlob: true,
+           };
+@@ -197,6 +208,7 @@ async function listReferencedUploads(db, { cwd = process.cwd(), roots = DEFAULT_
+           relativePath: posixJoin(source.roots[0] ? path.join("uploads", source.roots[0], path.basename(stored)) : stored),
+           missing: true,
+           reason: "missing_referenced_file",
++          locationResolved: false,
+         });
+         continue;
+       }
+@@ -222,6 +234,7 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS,
+   const included = [];
+   const problems = [];
+   const seen = new Set();
++  const packedHashes = new Set();
+ 
+   const referenced = await listReferencedUploads(db, { cwd, roots });
+   for (const ref of referenced) {
+@@ -236,6 +249,8 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS,
+         continue;
+       }
+       const digest = crypto.createHash("sha256").update(ref.buffer).digest("hex");
++      if (packedHashes.has(digest)) continue;
++      packedHashes.add(digest);
+       included.push({
+         root: ref.root,
+         relativePath: ref.relativePath.split(path.sep).join("/"),
+@@ -271,6 +286,8 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS,
+       problems.push({ ...ref, missing: true, reason: "checksum_mismatch" });
+       continue;
+     }
++    if (packedHashes.has(digest)) continue;
++    packedHashes.add(digest);
+     const entry = {
+       root: ref.root,
+       relativePath: ref.relativePath.split(path.sep).join("/"),
+@@ -394,13 +411,19 @@ function describeFileCoverage(files = {}) {
+   }
+   const packed = included.filter((file) => file.included !== false && (file.contentBase64 || file.sha256));
+   const blobsPresent = packed.some((file) => Boolean(file.contentBase64));
++  const referencedCount = included.length + omitted.length;
++  const coveragePercent = referencedCount
++    ? Math.round((included.filter((file) => file.included !== false).length / referencedCount) * 100)
++    : null;
+   if (omitted.length) {
+     return {
+       status: "incomplete",
+-      label: "Incomplete — database stored; uploaded X-rays or PDFs were missing and not packed",
++      label: "Incomplete — database stored; some referenced documents were missing and not packed",
+       embeddedFilesPresent: blobsPresent,
+       packedCount: packed.length,
+       omittedCount: omitted.length,
++      referencedCount,
++      coveragePercent,
+     };
+   }
+   if (packed.length && !blobsPresent) {
+diff --git a/backend/services/backupRecovery.js b/backend/services/backupRecovery.js
+index ef505cf..d9973ec 100644
+--- a/backend/services/backupRecovery.js
++++ b/backend/services/backupRecovery.js
+@@ -384,6 +384,19 @@ function buildBackupContents(row = {}) {
+       : Number(row.row_count || 0) || null,
+     includedFileCount: includedFiles.length,
+     missingFileCount: missingFiles.length,
++    referencedFileCount: files.length,
++    coveragePercent: files.length
++      ? Math.round((includedFiles.length / files.length) * 100)
++      : null,
++    coverageStatus: missingFiles.length ? "incomplete" : files.length ? "complete" : "unknown",
++    missingFiles: missingFiles.map((file) => ({
++      recordId: file.recordId || null,
++      fileName: file.fileName,
++      fileType: file.fileType,
++      status: "missing",
++      reason: file.reason || "missing_referenced_file",
++      locationResolved: false,
++    })),
+     verificationStatus: row.verified_at ? "archive_checksum" : row.status === "success" ? "checksum_only" : "unverified",
+     restoreTestStatus: row.recovery_stage === STAGE_RESTORED ? "passed" : "not_run",
+     countsSource: countsVerified ? (dumpManifest.rowCounts ? "dump_manifest" : "archive_payload") : "unavailable",
+diff --git a/backend/test/backupMissingFiles.test.js b/backend/test/backupMissingFiles.test.js
+new file mode 100644
+index 0000000..8d69699
+--- /dev/null
++++ b/backend/test/backupMissingFiles.test.js
+@@ -0,0 +1,16 @@
++"use strict";
++
++const assert = require("node:assert/strict");
++const test = require("node:test");
++const { describeFileCoverage } = require("../services/backupFiles");
++
++test("missing referenced files keep the backup incomplete", () => {
++  const coverage = describeFileCoverage({
++    included: [{ relativePath: "uploads/patient-portal/a.png", included: true, sha256: "abc", contentBase64: "QQ==" }],
++    omitted: [{ relativePath: "uploads/patient-portal/b.png", reason: "missing_referenced_file", recordId: "9" }],
++  });
++  assert.equal(coverage.status, "incomplete");
++  assert.equal(coverage.omittedCount, 1);
++  assert.equal(coverage.referencedCount, 2);
++  assert.equal(coverage.coveragePercent, 50);
++});
+diff --git a/frontend/src/pages/AdminBackupPage.jsx b/frontend/src/pages/AdminBackupPage.jsx
+index c30cfef..e824df8 100644
+--- a/frontend/src/pages/AdminBackupPage.jsx
++++ b/frontend/src/pages/AdminBackupPage.jsx
+@@ -740,6 +740,10 @@ export function AdminBackupPage() {
+             <div><dt>Tables</dt><dd>{details.tableCount} · {details.rowCount} rows</dd></div>
+             <div><dt>Files in manifest</dt><dd>{Array.isArray(details.fileManifest) ? details.fileManifest.filter((item) => item?.kind !== "coverage").length : 0}</dd></div>
+             <div><dt>File coverage</dt><dd>{details.fileCoverage?.label || (details.limitedFileCoverage ? "Limited — X-rays/PDFs are not fully packed" : "—")}</dd></div>
++            <div><dt>Referenced files</dt><dd>{details.fileCoverage?.referencedCount ?? "unknown"}</dd></div>
++            <div><dt>Included files</dt><dd>{details.fileCoverage?.packedCount ?? "unknown"}</dd></div>
++            <div><dt>Missing files</dt><dd>{details.fileCoverage?.omittedCount ?? "unknown"}</dd></div>
++            <div><dt>Coverage</dt><dd>{details.fileCoverage?.coveragePercent == null ? "unknown" : `${details.fileCoverage.coveragePercent}%`}</dd></div>
+             {Array.isArray(details.fileManifest) && details.fileManifest.some((item) => item?.reason) ? (
+               <div>
+                 <dt>Missing packed files</dt>
+@@ -775,9 +779,22 @@ export function AdminBackupPage() {
+                 <div><dt>Records</dt><dd>{contents.recordCount ?? "unknown"}</dd></div>
+                 <div><dt>Included files</dt><dd>{contents.includedFileCount ?? 0}</dd></div>
+                 <div><dt>Missing files</dt><dd>{contents.missingFileCount ?? 0}</dd></div>
++                <div><dt>Coverage</dt><dd>{contents.coveragePercent == null ? "unknown" : `${contents.coveragePercent}% · ${contents.coverageStatus || "unknown"}`}</dd></div>
+                 <div><dt>Verification</dt><dd>{contents.verificationStatus || "unverified"}</dd></div>
+                 <div><dt>Restore test</dt><dd>{contents.restoreTestStatus || "not_run"}</dd></div>
+               </dl>
++              {(contents.missingFiles || []).length ? (
++                <details className="backup-contents__category" open>
++                  <summary>Missing Files · {contents.missingFiles.length}</summary>
++                  <ul>
++                    {contents.missingFiles.map((file) => (
++                      <li key={`${file.recordId || "ref"}-${file.fileName}`}>
++                        {file.fileName} · {file.fileType} · {file.reason} · record {file.recordId || "unknown"}
++                      </li>
++                    ))}
++                  </ul>
++                </details>
++              ) : null}
+               {contents.limitation ? <p className="muted">{contents.limitation}</p> : null}
+               {(contents.categories || []).map((category) => (
+                 <details key={category.id} className="backup-contents__category">
