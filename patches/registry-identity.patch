@@ -1,0 +1,279 @@
+diff --git a/backend/services/clinicalPatients.js b/backend/services/clinicalPatients.js
+index c6c3eab..96c24cb 100644
+--- a/backend/services/clinicalPatients.js
++++ b/backend/services/clinicalPatients.js
+@@ -387,13 +387,16 @@ async function enrichRecordsFromLinkedProfiles(db, records) {
+ }
+ 
+ function clinicalIdentityKey(record) {
+-  const patientId = String(record?.patientId || record?.patient_id || "").trim();
+-  if (patientId) return `pid:${patientId.toLowerCase()}`;
+   const linked = String(record?.linkedUserId || record?.linked_user_id || "").trim();
+   if (linked) return `uid:${linked}`;
+   return `id:${record?.id || ""}`;
+ }
+ 
++function patientIdConflictKey(record) {
++  const patientId = String(record?.patientId || record?.patient_id || "").trim();
++  return patientId ? patientId.toLowerCase() : "";
++}
++
+ function dedupeClinicalRegistry(records) {
+   const groups = new Map();
+   for (const record of records || []) {
+@@ -402,27 +405,38 @@ function dedupeClinicalRegistry(records) {
+     groups.get(key).push(record);
+   }
+ 
++  const patientIdOwners = new Map();
++  for (const record of records || []) {
++    const patientId = patientIdConflictKey(record);
++    if (!patientId) continue;
++    if (!patientIdOwners.has(patientId)) patientIdOwners.set(patientId, new Set());
++    patientIdOwners.get(patientId).add(clinicalIdentityKey(record));
++  }
++
+   const unique = [];
+   const conflicts = [];
+   for (const [key, group] of groups) {
+-    const sorted = [...group].sort((left, right) => {
+-      const leftLinked = left.linkedUserId || left.linked_user_id ? 1 : 0;
+-      const rightLinked = right.linkedUserId || right.linked_user_id ? 1 : 0;
+-      if (leftLinked !== rightLinked) return rightLinked - leftLinked;
+-      return String(right.updatedAt || right.updated_at || "").localeCompare(
++    const sorted = [...group].sort((left, right) =>
++      String(right.updatedAt || right.updated_at || "").localeCompare(
+         String(left.updatedAt || left.updated_at || "")
+-      );
+-    });
++      )
++    );
+     const canonical = { ...sorted[0] };
+     const related = sorted.slice(1).map((item) => item.id).filter(Boolean);
+     if (related.length) {
+       canonical.relatedRecordIds = related;
++    }
++    const patientId = patientIdConflictKey(canonical);
++    const owners = patientId ? patientIdOwners.get(patientId) : null;
++    if (owners && owners.size > 1) {
+       canonical.identityConflict = true;
++      canonical.conflictReason = "shared_patient_id";
+       conflicts.push({
+         identityKey: key,
+         patientId: canonical.patientId || null,
+         fullName: canonical.fullName || null,
+-        recordIds: sorted.map((item) => item.id).filter(Boolean),
++        recordIds: [canonical.id, ...related].filter(Boolean),
++        reason: "Different accounts share this Patient ID. Kept separate for review.",
+       });
+     }
+     unique.push(canonical);
+@@ -491,11 +505,10 @@ function buildClinicalRecordFilters({
+ async function countClinicalRecords(db, options = {}) {
+   const { params, whereSql } = buildClinicalRecordFilters(options);
+   const result = await db.query(
+-    `SELECT COUNT(DISTINCT COALESCE(
+-        NULLIF(TRIM(record.patient_id), ''),
+-        NULLIF(TRIM(record.linked_user_id), ''),
+-        record.id::text
+-      ))::int AS count
++    `SELECT COUNT(DISTINCT CASE
++        WHEN NULLIF(TRIM(record.linked_user_id), '') IS NULL THEN 'id:' || record.id::text
++        ELSE 'uid:' || record.linked_user_id
++      END)::int AS count
+      FROM clinic_patient_records AS record ${whereSql}`,
+     params
+   );
+@@ -585,18 +598,36 @@ async function listClinicalRecords(
+        ) AS last_amount_paid`;
+   }
+   let limitSql = "";
+-  // Deduplicate after enrichment, then paginate in memory so shared identities
+-  // are not split across pages.
++  if (!unlimited) {
++    params.push(limit, offset);
++    limitSql = `LIMIT $${params.length - 1} OFFSET $${params.length}`;
++  }
++
+   const result = await db.query(
+-    `SELECT
+-       record.*,
+-       ${lastTreatmentSql},
+-       CASE
+-         WHEN record.date_of_birth IS NULL THEN NULL
+-         ELSE DATE_PART('year', AGE(record.date_of_birth::timestamp))::int
+-       END AS age
+-     FROM clinic_patient_records AS record
+-     ${whereSql}
++    `SELECT *
++     FROM (
++       SELECT DISTINCT ON (
++         CASE
++           WHEN NULLIF(TRIM(record.linked_user_id), '') IS NULL THEN 'id:' || record.id::text
++           ELSE 'uid:' || record.linked_user_id
++         END
++       )
++         record.*,
++         ${lastTreatmentSql},
++         CASE
++           WHEN record.date_of_birth IS NULL THEN NULL
++           ELSE DATE_PART('year', AGE(record.date_of_birth::timestamp))::int
++         END AS age
++       FROM clinic_patient_records AS record
++       ${whereSql}
++       ORDER BY
++         CASE
++           WHEN NULLIF(TRIM(record.linked_user_id), '') IS NULL THEN 'id:' || record.id::text
++           ELSE 'uid:' || record.linked_user_id
++         END,
++         record.updated_at DESC,
++         record.id DESC
++     ) AS record
+      ORDER BY record.updated_at DESC, record.id DESC
+      ${limitSql}`,
+     params
+@@ -632,33 +663,31 @@ async function getClinicalRecord(db, recordId) {
+ 
+   const [record] = await enrichRecordsFromLinkedProfiles(db, [mapClinicalRecord(result.rows[0])]);
+   const relatedIds = [String(record.id)];
+-  try {
+-    const related = await db.query(
+-      `SELECT id
+-       FROM clinic_patient_records
+-       WHERE id::text <> $1
+-         AND (
+-           ($2::text IS NOT NULL AND NULLIF(TRIM(patient_id), '') = $2)
+-           OR ($3::text IS NOT NULL AND NULLIF(TRIM(linked_user_id), '') = $3)
+-         )`,
+-      [String(record.id), record.patientId || null, record.linkedUserId || null]
+-    );
+-    for (const row of related.rows) relatedIds.push(String(row.id));
+-  } catch (relatedError) {
+-    if (relatedError?.code !== "42703" && relatedError?.code !== "42P01") throw relatedError;
++  if (record.linkedUserId) {
++    try {
++      const related = await db.query(
++        `SELECT id
++         FROM clinic_patient_records
++         WHERE id::text <> $1
++           AND NULLIF(TRIM(linked_user_id), '') = $2`,
++        [String(record.id), String(record.linkedUserId)]
++      );
++      for (const row of related.rows) relatedIds.push(String(row.id));
++    } catch (relatedError) {
++      if (relatedError?.code !== "42703" && relatedError?.code !== "42P01") throw relatedError;
++    }
+   }
+   if (relatedIds.length > 1) {
+     record.relatedRecordIds = relatedIds.slice(1);
+-    record.identityConflict = true;
+   }
+ 
+   const treatments = await db.query(
+     `SELECT *
+      FROM clinic_patient_treatments
+-     WHERE clinical_record_id::text = ANY($1::text[])
++     WHERE clinical_record_id = $1
+      ORDER BY treatment_date DESC, id DESC
+      LIMIT 250`,
+-    [relatedIds]
++    [recordId]
+   );
+ 
+   return {
+@@ -928,19 +957,16 @@ async function createClinicalRecord(db, input, actor = {}) {
+     }
+   }
+ 
+-  if (patientId || linkedUserId) {
++  if (linkedUserId) {
+     try {
+       const existing = await db.query(
+         `SELECT *
+          FROM clinic_patient_records
+          WHERE COALESCE(is_archived, FALSE) = FALSE
+-           AND (
+-             ($1::text IS NOT NULL AND NULLIF(TRIM(patient_id), '') = $1)
+-             OR ($2::text IS NOT NULL AND NULLIF(TRIM(linked_user_id), '') = $2)
+-           )
++           AND NULLIF(TRIM(linked_user_id), '') = $1
+          ORDER BY updated_at DESC, id DESC
+          LIMIT 1`,
+-        [patientId || null, linkedUserId || null]
++        [linkedUserId]
+       );
+       if (existing.rows[0]) {
+         return mapClinicalRecord(existing.rows[0]);
+@@ -2167,14 +2193,11 @@ async function findOrCreateClinicalRecordForUser(db, userId, actor = {}) {
+   const existing = await db.query(
+     `SELECT *
+      FROM clinic_patient_records
+-     WHERE COALESCE(is_archived, FALSE) = FALSE
+-       AND (
+-         linked_user_id = $1
+-         OR ($2::text IS NOT NULL AND NULLIF(TRIM(patient_id), '') = $2)
+-       )
++     WHERE linked_user_id = $1
++       AND COALESCE(is_archived, FALSE) = FALSE
+      ORDER BY updated_at DESC, id DESC
+      LIMIT 1`,
+-    [linkedUserId, null]
++    [linkedUserId]
+   );
+   if (existing.rows[0]) {
+     return mapClinicalRecord(existing.rows[0]);
+@@ -2224,23 +2247,6 @@ async function findOrCreateClinicalRecordForUser(db, userId, actor = {}) {
+   const firstName = stringValue(user.first_name, 80) || "Patient";
+   const lastName = stringValue(user.last_name, 80) || linkedUserId;
+   const dateOfBirth = patientData.calendarDate(user.date_of_birth) || null;
+-  const accountPatientId = user.patient_id || user.patientId || null;
+-  if (accountPatientId) {
+-    try {
+-      const byPatientId = await db.query(
+-        `SELECT *
+-         FROM clinic_patient_records
+-         WHERE COALESCE(is_archived, FALSE) = FALSE
+-           AND NULLIF(TRIM(patient_id), '') = $1
+-         ORDER BY updated_at DESC, id DESC
+-         LIMIT 1`,
+-        [accountPatientId]
+-      );
+-      if (byPatientId.rows[0]) return mapClinicalRecord(byPatientId.rows[0]);
+-    } catch (lookupError) {
+-      if (lookupError?.code !== "42703") throw lookupError;
+-    }
+-  }
+ 
+   // Insert directly with linked_user_id to avoid createClinicalRecord's users.is_archived probe.
+   const result = await db.query(
+diff --git a/backend/test/patientRecordSyncFlow.test.js b/backend/test/patientRecordSyncFlow.test.js
+index 3aac887..a8e87bf 100644
+--- a/backend/test/patientRecordSyncFlow.test.js
++++ b/backend/test/patientRecordSyncFlow.test.js
+@@ -75,6 +75,13 @@ function createDatabase() {
+         return { rows: users.filter((row) => params[0].includes(row.user_id)) };
+       }
+ 
++      if (text.startsWith("SELECT") && text.includes("FROM clinic_patient_records") && text.includes("linked_user_id")) {
++        return {
++          rows: records.filter(
++            (row) => String(row.id) !== String(params[0]) && String(row.linked_user_id || "") === String(params[1])
++          ),
++        };
++      }
+       if (text.startsWith("SELECT") && text.includes("FROM clinic_patient_records") && text.includes("record.id = $1")) {
+         const row = records.find((record) => record.id === Number(params[0]));
+         return { rows: row ? [{ ...row, age: null }] : [] };
+diff --git a/frontend/src/components/PatientRegistryPicker.jsx b/frontend/src/components/PatientRegistryPicker.jsx
+index 682c856..6d7ef86 100644
+--- a/frontend/src/components/PatientRegistryPicker.jsx
++++ b/frontend/src/components/PatientRegistryPicker.jsx
+@@ -74,7 +74,7 @@ export function PatientRegistryPicker({
+           {visible.map((item) => (
+             <option key={patientRegistryKey(item)} value={patientRegistryKey(item)}>
+               {patientRegistryName(item)} · {patientRegistryId(item)}
+-              {item.identityConflict ? " · review duplicate records" : ""}
++              {item.identityConflict ? " · shared Patient ID, kept separate" : ""}
+             </option>
+           ))}
+         </select>
