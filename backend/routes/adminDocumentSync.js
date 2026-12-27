@@ -702,9 +702,11 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
       const requestedBranchId = Number(req.body?.branchId);
       let originatingBranchId = null;
       try {
-        const branch = await client.query(
-          `SELECT id FROM clinic_branches WHERE id = $1 AND status = 'active'`,
-          [requestedBranchId]
+        const branch = await clinicalPatients.withSavepoint(client, "sync_branch", async () =>
+          client.query(
+            `SELECT id FROM clinic_branches WHERE id = $1 AND status = 'active'`,
+            [requestedBranchId]
+          )
         );
         originatingBranchId = branch.rows[0]?.id || null;
       } catch (error) {
@@ -977,27 +979,29 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
 
       const approverName = auditActor(req).actorName;
       try {
-        await client.query(
-          `UPDATE admin_portal_document_sync_jobs
-           SET status = 'synced',
-               edited_payload = $1::jsonb,
-               linked_patient_id = $2,
-               linked_treatment_id = $3,
-               synced_at = CURRENT_TIMESTAMP,
-               updated_at = CURRENT_TIMESTAMP,
-               error_message = NULL,
-               expires_at = NULL,
-               approved_by = $5,
-               approved_by_name = $6
-           WHERE id = $4`,
-          [
-            JSON.stringify(payload),
-            String(clinicalRecordId),
-            treatment?.id || null,
-            job.id,
-            req.admin?.id ? String(req.admin.id) : null,
-            approverName,
-          ]
+        await clinicalPatients.withSavepoint(client, "sync_mark_synced", async () =>
+          client.query(
+            `UPDATE admin_portal_document_sync_jobs
+             SET status = 'synced',
+                 edited_payload = $1::jsonb,
+                 linked_patient_id = $2,
+                 linked_treatment_id = $3,
+                 synced_at = CURRENT_TIMESTAMP,
+                 updated_at = CURRENT_TIMESTAMP,
+                 error_message = NULL,
+                 expires_at = NULL,
+                 approved_by = $5,
+                 approved_by_name = $6
+             WHERE id = $4`,
+            [
+              JSON.stringify(payload),
+              String(clinicalRecordId),
+              treatment?.id || null,
+              job.id,
+              req.admin?.id ? String(req.admin.id) : null,
+              approverName,
+            ]
+          )
         );
       } catch (approvalError) {
         if (approvalError?.code !== "42703") throw approvalError;
@@ -1101,12 +1105,17 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
         result: "failed",
         detail: error.message || "Unable to save document data.",
       }).catch(() => {});
-      console.error("Document sync commit error:", error.message, error.code || "");
+      console.error("Document sync commit error:", error.code || "", error.message);
+      const missingApprovalColumn = error.code === "42703" && /approved_by/.test(error.message || "");
       const aborted = error.code === "25P02";
+      const message = missingApprovalColumn
+        ? "The document could not be saved because a database migration is required. Apply migrations/049_document_sync_approval.sql, then try Confirm & Save again. Your reviewed information is still available."
+        : aborted
+          ? "The import failed because an earlier database step aborted the save. Your reviewed information is still available. Try Confirm & Save again."
+          : error.message || "Unable to sync document data to the database.";
       return res.status(error.status || 500).json({
-        message: aborted
-          ? "Unable to save this document because a database step failed. Leave Date of Birth blank if unread, keep the treatment Date as a real calendar date, then try Confirm & Save again."
-          : error.message || "Unable to sync document data to the database.",
+        message,
+        code: error.code || null,
       });
     } finally {
       client.release();
