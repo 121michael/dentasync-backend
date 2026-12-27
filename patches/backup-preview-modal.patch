@@ -1,0 +1,183 @@
+diff --git a/frontend/src/api.js b/frontend/src/api.js
+index 0e0e05e..cbdbfce 100644
+--- a/frontend/src/api.js
++++ b/frontend/src/api.js
+@@ -782,8 +782,12 @@ export const api = {
+   downloadAdminExport: (report) =>
+     download(`/admin/export/${encodeURIComponent(report)}`, `${report}-export.csv`),
+   getAdminBackups: () => request("/admin/backups"),
++  getAdminBackupContents: (id) => request(`/admin/backups/${encodeURIComponent(id)}/contents`),
+   previewAdminBackupFile: (id, fileName) =>
+-    request(`/admin/backups/${encodeURIComponent(id)}/contents/files?file=${encodeURIComponent(fileName)}`, { headers: { Accept: "*/*" } }),
++    fetchAuthorizedBlob(
++      `/admin/backups/${encodeURIComponent(id)}/contents/files?file=${encodeURIComponent(fileName)}`,
++      { silent: true }
++    ),
+   createAdminBackup: () => request("/admin/backups", { method: "POST" }),
+   createAdminPostgresBackup: () => request("/admin/backups/postgres", { method: "POST" }),
+   testRestoreAdminDump: (id) =>
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 5e2d63d..8935caf 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -8155,6 +8155,10 @@ body.is-queue-display .staff-mobile-nav {
+   list-style: none;
+ }
+ 
++.backup-preview-modal {
++  z-index: 80;
++}
++
+ .backup-contents__files li {
+   display: flex;
+   flex-wrap: wrap;
+@@ -8164,6 +8168,25 @@ body.is-queue-display .staff-mobile-nav {
+   border-top: 1px solid var(--line);
+ }
+ 
++.backup-preview__image,
++.backup-preview__frame {
++  display: block;
++  width: 100%;
++  max-height: min(70vh, 720px);
++  margin-top: 0.75rem;
++  border: 1px solid var(--line);
++  border-radius: 12px;
++  background: #111;
++}
++
++.backup-preview__image {
++  object-fit: contain;
++}
++
++.backup-preview__frame {
++  height: min(70vh, 720px);
++}
++
+ .admin-backup-meta dd {
+   margin: 0.2rem 0 0;
+   font-size: 0.84rem;
+diff --git a/frontend/src/pages/AdminBackupPage.jsx b/frontend/src/pages/AdminBackupPage.jsx
+index 5a9fd8a..a268055 100644
+--- a/frontend/src/pages/AdminBackupPage.jsx
++++ b/frontend/src/pages/AdminBackupPage.jsx
+@@ -1,4 +1,4 @@
+-import { useCallback, useEffect, useMemo, useState } from "react";
++import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+ import {
+   AlertTriangle,
+   DatabaseBackup,
+@@ -59,7 +59,33 @@ export function AdminBackupPage() {
+   const [error, setError] = useState("");
+   const [busy, setBusy] = useState("");
+   const [details, setDetails] = useState(null);
+-  const [contents, setContents] = useState(null);
++  const [filePreview, setFilePreview] = useState(null);
++  const previewReturnRef = useRef(null);
++  const previewUrlRef = useRef("");
++
++  function releasePreviewUrl() {
++    if (previewUrlRef.current) {
++      URL.revokeObjectURL(previewUrlRef.current);
++      previewUrlRef.current = "";
++    }
++  }
++
++  function closeFilePreview() {
++    releasePreviewUrl();
++    setFilePreview(null);
++    previewReturnRef.current?.focus?.();
++  }
++
++  useEffect(() => () => releasePreviewUrl(), []);
++
++  useEffect(() => {
++    if (!filePreview) return undefined;
++    function onKeyDown(event) {
++      if (event.key === "Escape") closeFilePreview();
++    }
++    window.addEventListener("keydown", onKeyDown);
++    return () => window.removeEventListener("keydown", onKeyDown);
++  }, [filePreview]);
+   const [contentsError, setContentsError] = useState("");
+   const [contentsQuery, setContentsQuery] = useState("");
+   const [recovery, setRecovery] = useState(null);
+@@ -290,17 +316,29 @@ export function AdminBackupPage() {
+     }
+   }
+ 
+-  async function previewFile(backupId, file) {
+-    const token = localStorage.getItem("amethyst_access_token");
+-    const response = await fetch(`/api/admin/backups/${encodeURIComponent(backupId)}/contents/files?file=${encodeURIComponent(file.fileName)}`, {
+-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+-    });
+-    if (!response.ok) {
+-      setContentsError("Preview is not available for this file.");
+-      return;
++  async function previewFile(backupId, file, trigger) {
++    previewReturnRef.current = trigger || document.activeElement;
++    releasePreviewUrl();
++    setFilePreview({ loading: true, file, objectUrl: "", error: "" });
++    try {
++      const preview = await api.previewAdminBackupFile(backupId, file.fileName);
++      const objectUrl = URL.createObjectURL(preview.blob);
++      previewUrlRef.current = objectUrl;
++      setFilePreview({
++        loading: false,
++        file,
++        objectUrl,
++        mimeType: preview.mimeType || preview.blob.type || "",
++        error: "",
++      });
++    } catch (previewError) {
++      setFilePreview({
++        loading: false,
++        file,
++        objectUrl: "",
++        error: previewError.message || "This file is missing or cannot be opened from the archive.",
++      });
+     }
+-    const blob = await response.blob();
+-    window.open(URL.createObjectURL(blob), "_blank", "noopener");
+   }
+ 
+   async function openContents(backup) {
+@@ -800,7 +838,11 @@ export function AdminBackupPage() {
+                       <span>{file.byteSize ? bytesLabel(file.byteSize) : "size unknown"}</span>
+                       <span className={`admin-status ${file.status === "missing" ? "admin-status--interrupted" : ""}`}>{file.status}</span>
+                       {file.previewAvailable && (file.fileType === "image" || file.fileType === "pdf") ? (
+-                        <button type="button" className="button button--secondary button--compact" onClick={() => previewFile(contents.backupId, file)}>
++                        <button
++                          type="button"
++                          className="button button--secondary button--compact"
++                          onClick={(event) => previewFile(contents.backupId, file, event.currentTarget)}
++                        >
+                           Preview
+                         </button>
+                       ) : null}
+@@ -811,7 +853,24 @@ export function AdminBackupPage() {
+             </>
+           ) : null}
+           <div className="admin-modal__actions">
+-            <button type="button" className="button button--secondary" onClick={() => setContents(null)}>Close</button>
++            <button type="button" className="button button--secondary" onClick={() => { setContents(null); setContentsError(""); }}>Close</button>
++          </div>
++        </AdminModal>
++      ) : null}
++      {filePreview ? (
++        <AdminModal title="File preview" onClose={closeFilePreview} wide className="backup-preview-modal">
++          <p><strong>{filePreview.file?.fileName}</strong> · {filePreview.file?.fileType || "file"}</p>
++          {filePreview.loading ? <LoadingState label="Loading file…" /> : null}
++          {filePreview.error ? <ErrorState message={filePreview.error} /> : null}
++          {!filePreview.loading && filePreview.objectUrl ? (
++            String(filePreview.mimeType).includes("pdf") || filePreview.file?.fileType === "pdf" ? (
++              <iframe className="backup-preview__frame" title={filePreview.file?.fileName} src={filePreview.objectUrl} />
++            ) : (
++              <img className="backup-preview__image" src={filePreview.objectUrl} alt={filePreview.file?.fileName || "Backup file"} />
++            )
++          ) : null}
++          <div className="admin-modal__actions">
++            <button type="button" className="button button--secondary" onClick={closeFilePreview}>Close</button>
+           </div>
+         </AdminModal>
+       ) : null}
