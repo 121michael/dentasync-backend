@@ -1,0 +1,31 @@
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 7dee726..be6db77 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -15728,18 +15728,19 @@ body.is-queue-display .fab-menu {
+     order: 2;
+   }
+ 
+-  .auth-screen__steps,
+-  .auth-screen__features {
+-    display: grid;
+-    order: 3;
+-    margin-top: 0.25rem;
+-  }
+-
+   .auth-screen__header .brand-mark__text small {
+     display: block;
+   }
+ }
+ 
++@media (max-width: 700px) {
++  .auth-screen__steps,
++  .auth-screen__features {
++    display: none;
++    margin: 0;
++  }
++}
++
+ @media (max-width: 520px) {
+   .auth-screen__home {
+     padding: 0 0.7rem;
