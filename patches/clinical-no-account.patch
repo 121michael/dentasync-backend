@@ -1,0 +1,198 @@
+diff --git a/backend/routes/adminDocumentSync.js b/backend/routes/adminDocumentSync.js
+index fd04d6c..e63e649 100644
+--- a/backend/routes/adminDocumentSync.js
++++ b/backend/routes/adminDocumentSync.js
+@@ -759,6 +759,7 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
+       const found = await findMatchingClinicalPatients(client, patient);
+       const matches = found.candidates.map(mapMatchRecord);
+       let createdNewPatient = false;
++      let createdRecord = null;
+       let matchReason = found.matchReason;
+       let clinicalRecordId = null;
+       let matchedRecord = null;
+@@ -834,6 +835,7 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
+           { id: req.admin.id, role: "admin-sync" }
+         );
+         clinicalRecordId = created.id;
++        createdRecord = created;
+         createdNewPatient = true;
+       } else if (matchedRecord) {
+         const conflicts = findPatientConflicts(patient, matchedRecord);
+@@ -974,28 +976,50 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
+       }
+ 
+       const approverName = auditActor(req).actorName;
+-      await client.query(
+-        `UPDATE admin_portal_document_sync_jobs
+-         SET status = 'synced',
+-             edited_payload = $1::jsonb,
+-             linked_patient_id = $2,
+-             linked_treatment_id = $3,
+-             synced_at = CURRENT_TIMESTAMP,
+-             updated_at = CURRENT_TIMESTAMP,
+-             error_message = NULL,
+-             expires_at = NULL,
+-             approved_by = $5,
+-             approved_by_name = $6
+-         WHERE id = $4`,
+-        [
+-          JSON.stringify(payload),
+-          String(clinicalRecordId),
+-          treatment?.id || null,
+-          job.id,
+-          req.admin?.id ? String(req.admin.id) : null,
+-          approverName,
+-        ]
+-      );
++      try {
++        await client.query(
++          `UPDATE admin_portal_document_sync_jobs
++           SET status = 'synced',
++               edited_payload = $1::jsonb,
++               linked_patient_id = $2,
++               linked_treatment_id = $3,
++               synced_at = CURRENT_TIMESTAMP,
++               updated_at = CURRENT_TIMESTAMP,
++               error_message = NULL,
++               expires_at = NULL,
++               approved_by = $5,
++               approved_by_name = $6
++           WHERE id = $4`,
++          [
++            JSON.stringify(payload),
++            String(clinicalRecordId),
++            treatment?.id || null,
++            job.id,
++            req.admin?.id ? String(req.admin.id) : null,
++            approverName,
++          ]
++        );
++      } catch (approvalError) {
++        if (approvalError?.code !== "42703") throw approvalError;
++        await client.query(
++          `UPDATE admin_portal_document_sync_jobs
++           SET status = 'synced',
++               edited_payload = $1::jsonb,
++               linked_patient_id = $2,
++               linked_treatment_id = $3,
++               synced_at = CURRENT_TIMESTAMP,
++               updated_at = CURRENT_TIMESTAMP,
++               error_message = NULL,
++               expires_at = NULL
++           WHERE id = $4`,
++          [
++            JSON.stringify(payload),
++            String(clinicalRecordId),
++            treatment?.id || null,
++            job.id,
++          ]
++        );
++      }
+ 
+       await client.query(
+         `INSERT INTO admin_portal_sync_events (
+@@ -1050,14 +1074,18 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
+ 
+       return res.json({
+         message: [
+-          "Document successfully imported and data saved. The source document remains on the selected patient record.",
++          createdNewPatient
++            ? "Clinical patient saved. No portal account is required. The patient can register and link this record later."
++            : "Document successfully imported and data saved. The source document remains on the selected patient record.",
+           ...skipNotes,
+         ].join(" "),
+         job: mapJob(refreshed.rows[0]),
+         linked: {
+           clinicalRecordId: String(clinicalRecordId),
++          patientId: createdRecord?.patientId || matchedRecord?.patientId || null,
+           treatmentId: treatment?.id || null,
+           createdNewPatient,
++          portalAccountRequired: false,
+           matchReason,
+         },
+       });
+diff --git a/frontend/src/pages/AdminSyncPage.jsx b/frontend/src/pages/AdminSyncPage.jsx
+index fcc6991..76c839e 100644
+--- a/frontend/src/pages/AdminSyncPage.jsx
++++ b/frontend/src/pages/AdminSyncPage.jsx
+@@ -168,7 +168,7 @@ export function AdminSyncPage() {
+   const [busy, setBusy] = useState("");
+   const [loaded, setLoaded] = useState(false);
+   const [matchInfo, setMatchInfo] = useState(null);
+-  const [decision, setDecision] = useState(null);
++  const [savedRecord, setSavedRecord] = useState(null);
+   const [selectedMatchId, setSelectedMatchId] = useState("");
+   const [conflictIndex, setConflictIndex] = useState(0);
+   const [fieldResolutions, setFieldResolutions] = useState({});
+@@ -551,6 +551,7 @@ export function AdminSyncPage() {
+     setActiveJob(response.job);
+     setPayload(normalizePayload(response.job.editedPayload));
+     setMessage(response.message);
++    setSavedRecord(response.linked || null);
+     setStep("done");
+     setEditing(false);
+     setDecision(null);
+@@ -737,6 +738,13 @@ export function AdminSyncPage() {
+     <div className="admin-page">
+       {error ? <p className="inline-alert inline-alert--error">{error}</p> : null}
+       {message ? <p className="inline-alert inline-alert--success">{message}</p> : null}
++      {savedRecord?.clinicalRecordId ? (
++        <p>
++          <a className="text-link" href={`/admin/patient-records?focus=${encodeURIComponent(savedRecord.clinicalRecordId)}`}>
++            Open saved patient record{savedRecord.patientId ? ` (${savedRecord.patientId})` : ""}
++          </a>
++        </p>
++      ) : null}
+ 
+       <section className="admin-panel admin-sync-hero">
+         <div>
+@@ -905,7 +913,7 @@ export function AdminSyncPage() {
+               <span className="eyebrow">
+                 {step === "done" ? "Import complete" : "Document data extraction"} · {activeJob.status}
+               </span>
+-              <h2>{step === "done" ? "Document successfully imported" : "Review & confirm"}</h2>
++              <h2>{step === "done" ? "Clinical record saved" : "Review & confirm"}</h2>
+               <p>
+                 The table below is filled to match the scanned/attached document. Fix OCR mistakes in the cells, then
+                 confirm. Blank cells stay blank when unread.
+@@ -1366,7 +1374,7 @@ export function AdminSyncPage() {
+               Merge With Existing Patient
+             </button>
+             <button type="button" className="button button--secondary" onClick={chooseCreateNew}>
+-              Create New Patient
++              Create New Clinical Patient
+             </button>
+           </div>
+         </AdminModal>
+@@ -1419,17 +1427,18 @@ export function AdminSyncPage() {
+               Select Patient
+             </button>
+             <button type="button" className="button button--secondary" onClick={chooseCreateNew}>
+-              Create New Patient
++              Create New Clinical Patient
+             </button>
+           </div>
+         </AdminModal>
+       ) : null}
+ 
+       {decision === "new" ? (
+-        <AdminModal title="Create New Patient" onClose={() => setDecision(null)}>
++        <AdminModal title="Create New Clinical Patient" onClose={() => setDecision(null)}>
+           <p>
+-            No existing patient was selected. Create a new clinical patient from the extracted
+-            information? The Patient ID is generated by the server.
++            No matching clinical patient was selected. This saves a clinical record only.
++            A DentaSync portal account is not required, and no login account will be created.
++            The Patient ID is generated by the server.
+           </p>
+           <p>
+             <strong>{payload.patient.fullName}</strong>
+@@ -1439,7 +1448,7 @@ export function AdminSyncPage() {
+               Cancel
+             </button>
+             <button type="button" className="button button--primary" onClick={chooseCreateNew}>
+-              Create New Patient
++              Create New Clinical Patient
+             </button>
+           </div>
+         </AdminModal>
