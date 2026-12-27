@@ -759,6 +759,7 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
       const found = await findMatchingClinicalPatients(client, patient);
       const matches = found.candidates.map(mapMatchRecord);
       let createdNewPatient = false;
+      let createdRecord = null;
       let matchReason = found.matchReason;
       let clinicalRecordId = null;
       let matchedRecord = null;
@@ -834,6 +835,7 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
           { id: req.admin.id, role: "admin-sync" }
         );
         clinicalRecordId = created.id;
+        createdRecord = created;
         createdNewPatient = true;
       } else if (matchedRecord) {
         const conflicts = findPatientConflicts(patient, matchedRecord);
@@ -974,28 +976,50 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
       }
 
       const approverName = auditActor(req).actorName;
-      await client.query(
-        `UPDATE admin_portal_document_sync_jobs
-         SET status = 'synced',
-             edited_payload = $1::jsonb,
-             linked_patient_id = $2,
-             linked_treatment_id = $3,
-             synced_at = CURRENT_TIMESTAMP,
-             updated_at = CURRENT_TIMESTAMP,
-             error_message = NULL,
-             expires_at = NULL,
-             approved_by = $5,
-             approved_by_name = $6
-         WHERE id = $4`,
-        [
-          JSON.stringify(payload),
-          String(clinicalRecordId),
-          treatment?.id || null,
-          job.id,
-          req.admin?.id ? String(req.admin.id) : null,
-          approverName,
-        ]
-      );
+      try {
+        await client.query(
+          `UPDATE admin_portal_document_sync_jobs
+           SET status = 'synced',
+               edited_payload = $1::jsonb,
+               linked_patient_id = $2,
+               linked_treatment_id = $3,
+               synced_at = CURRENT_TIMESTAMP,
+               updated_at = CURRENT_TIMESTAMP,
+               error_message = NULL,
+               expires_at = NULL,
+               approved_by = $5,
+               approved_by_name = $6
+           WHERE id = $4`,
+          [
+            JSON.stringify(payload),
+            String(clinicalRecordId),
+            treatment?.id || null,
+            job.id,
+            req.admin?.id ? String(req.admin.id) : null,
+            approverName,
+          ]
+        );
+      } catch (approvalError) {
+        if (approvalError?.code !== "42703") throw approvalError;
+        await client.query(
+          `UPDATE admin_portal_document_sync_jobs
+           SET status = 'synced',
+               edited_payload = $1::jsonb,
+               linked_patient_id = $2,
+               linked_treatment_id = $3,
+               synced_at = CURRENT_TIMESTAMP,
+               updated_at = CURRENT_TIMESTAMP,
+               error_message = NULL,
+               expires_at = NULL
+           WHERE id = $4`,
+          [
+            JSON.stringify(payload),
+            String(clinicalRecordId),
+            treatment?.id || null,
+            job.id,
+          ]
+        );
+      }
 
       await client.query(
         `INSERT INTO admin_portal_sync_events (
@@ -1050,14 +1074,18 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
 
       return res.json({
         message: [
-          "Document successfully imported and data saved. The source document remains on the selected patient record.",
+          createdNewPatient
+            ? "Clinical patient saved. No portal account is required. The patient can register and link this record later."
+            : "Document successfully imported and data saved. The source document remains on the selected patient record.",
           ...skipNotes,
         ].join(" "),
         job: mapJob(refreshed.rows[0]),
         linked: {
           clinicalRecordId: String(clinicalRecordId),
+          patientId: createdRecord?.patientId || matchedRecord?.patientId || null,
           treatmentId: treatment?.id || null,
           createdNewPatient,
+          portalAccountRequired: false,
           matchReason,
         },
       });
