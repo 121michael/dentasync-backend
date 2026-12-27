@@ -603,7 +603,13 @@ async function rescheduleBooking(db, { current, appointmentDate, appointmentTime
   try {
     await client.query("BEGIN");
     open = true;
-    await lockBookingDay(client, branchId, appointmentDate);
+    const dates = await client.query(
+      "SELECT $1::date::text AS old_date, $2::date::text AS new_date",
+      [current.appointment_date, appointmentDate]
+    );
+    // Lock in date order when moving between days to avoid opposing lock order.
+    const days = [...new Set([dates.rows[0].old_date, dates.rows[0].new_date])].sort();
+    for (const day of days) await lockBookingDay(client, branchId, day);
     await assertPlaceAvailable(client, {
       branchId,
       date: appointmentDate,

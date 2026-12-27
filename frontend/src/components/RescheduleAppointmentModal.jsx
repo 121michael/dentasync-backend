@@ -131,6 +131,11 @@ export function RescheduleAppointmentModal({ appointment, busy, error, onClose, 
               }}
             >
               <Clock3 size={15} /> {displayTime(slot.time)}
+              {!slot.bookable ? (
+                <span className="time-slot__availability">
+                  {["booked", "full"].includes(slot.status) ? "Fully booked" : "Unavailable"}
+                </span>
+              ) : null}
             </button>
           ))}
         </div>

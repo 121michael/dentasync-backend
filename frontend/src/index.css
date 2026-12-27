@@ -3225,6 +3225,11 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   box-shadow: 0 0 0 2px rgba(152, 100, 215, 0.16);
 }
 
+.time-slot__availability {
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
 .time-slot.is-full,
 .time-slot:disabled {
   color: var(--muted);

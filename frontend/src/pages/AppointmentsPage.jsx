@@ -1270,6 +1270,11 @@ export function AppointmentsPage() {
             {bookingLimits.bookBlockedMessage}
           </p>
         ) : null}
+        {Number.isFinite(bookingLimits?.patientCancellationCount) && Number.isFinite(bookingLimits?.patientCancellationLimit) ? (
+          <p className="muted" role="status">
+            Cancellations remaining: {Math.max(0, bookingLimits.patientCancellationLimit - bookingLimits.patientCancellationCount)} of {bookingLimits.patientCancellationLimit}
+          </p>
+        ) : null}
         {bookingLimits?.cancelBlockedMessage ? (
           <p className="inline-alert inline-alert--error" role="alert">
             {bookingLimits.cancelBlockedMessage}
@@ -1757,6 +1762,11 @@ export function AppointmentsPage() {
                         }}
                       >
                         <Clock3 size={15} /> {displayTime(slot.time)}
+                        {!slot.bookable ? (
+                          <span className="time-slot__availability">
+                            {["booked", "full"].includes(slot.status) ? "Fully booked" : "Unavailable"}
+                          </span>
+                        ) : null}
                       </button>
                     ))}
                   </div>

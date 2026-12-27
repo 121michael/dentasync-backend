@@ -95,8 +95,8 @@ test("patient booking limits: one active visit, three cancellations, slot capaci
   const day = futureMonday();
   await db.query(
     `INSERT INTO clinic_schedule_days (branch_id, schedule_date, mode, open_time, close_time)
-     VALUES ($1, $2::date, 'custom', '09:00', '10:00')
-     ON CONFLICT (branch_id, schedule_date) DO UPDATE SET mode = 'custom', open_time = '09:00', close_time = '10:00'`,
+     VALUES ($1, $2::date, 'custom', '09:00', '12:00')
+     ON CONFLICT (branch_id, schedule_date) DO UPDATE SET mode = 'custom', open_time = '09:00', close_time = '12:00'`,
     [branchId, day]
   );
 
@@ -233,4 +233,43 @@ test("patient booking limits: one active visit, three cancellations, slot capaci
   assert.equal(nine.bookable, false);
   assert.equal(nine.bookedCount, 2);
   assert.equal(availability.body.slotCapacity, 2);
+
+  const nextDate = new Date(`${day}T00:00:00Z`);
+  nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+  const nextDay = nextDate.toISOString().slice(0, 10);
+  await db.query(
+    `INSERT INTO clinic_schedule_days (branch_id, schedule_date, mode, open_time, close_time)
+     VALUES ($1, $2::date, 'custom', '09:00', '12:00')
+     ON CONFLICT (branch_id, schedule_date) DO UPDATE SET mode = 'custom', open_time = '09:00', close_time = '12:00'`,
+    [branchId, nextDay]
+  );
+  const moved = await request("POST", `/api/patient/appointments/${slotA.body.appointment.id}/reschedule`, {
+    token: tokenFor(otherA),
+    body: { appointmentDate: nextDay, appointmentTime: "09:30", branchId },
+  });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  const freed = await book(tokenFor(otherC), "09:00");
+  assert.equal(freed.status, 201, JSON.stringify(freed.body));
+  const cancelledSlot = await request("PATCH", `/api/patient/appointments/${slotB.body.appointment.id}/cancel`, {
+    token: tokenFor(otherB), body: { reason: "patient_cancelled" },
+  });
+  assert.equal(cancelledSlot.status, 200, JSON.stringify(cancelledSlot.body));
+  const refreshed = await request("GET", `/api/patient/availability?date=${day}&branchId=${branchId}`, {
+    token: patientToken,
+  });
+  const oldSlot = refreshed.body.slots.find((slot) => slot.time === "09:00");
+  assert.equal(oldSlot.bookedCount, 1);
+  assert.equal(oldSlot.bookable, true);
+  const newAvailability = await request("GET", `/api/patient/availability?date=${nextDay}&branchId=${branchId}`, {
+    token: patientToken,
+  });
+  assert.equal(newAvailability.body.slots.find((slot) => slot.time === "09:30").bookedCount, 1);
+
+  const racers = await Promise.all([
+    addUser("patient", "lim.r1@example.test", "09170004011", "Rae"),
+    addUser("patient", "lim.r2@example.test", "09170004012", "Ray"),
+    addUser("patient", "lim.r3@example.test", "09170004013", "Ren"),
+  ]);
+  const raced = await Promise.all(racers.map((id) => book(tokenFor(id), "10:30")));
+  assert.deepEqual(raced.map((result) => result.status).sort(), [201, 201, 409], JSON.stringify(raced));
 });
