@@ -74,7 +74,7 @@ export function PatientRegistryPicker({
           {visible.map((item) => (
             <option key={patientRegistryKey(item)} value={patientRegistryKey(item)}>
               {patientRegistryName(item)} · {patientRegistryId(item)}
-              {item.identityConflict ? " · review duplicate records" : ""}
+              {item.identityConflict ? " · shared Patient ID, kept separate" : ""}
             </option>
           ))}
         </select>

@@ -75,6 +75,13 @@ function createDatabase() {
         return { rows: users.filter((row) => params[0].includes(row.user_id)) };
       }
 
+      if (text.startsWith("SELECT") && text.includes("FROM clinic_patient_records") && text.includes("linked_user_id")) {
+        return {
+          rows: records.filter(
+            (row) => String(row.id) !== String(params[0]) && String(row.linked_user_id || "") === String(params[1])
+          ),
+        };
+      }
       if (text.startsWith("SELECT") && text.includes("FROM clinic_patient_records") && text.includes("record.id = $1")) {
         const row = records.find((record) => record.id === Number(params[0]));
         return { rows: row ? [{ ...row, age: null }] : [] };
