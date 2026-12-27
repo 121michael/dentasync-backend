@@ -15680,32 +15680,76 @@ body.is-queue-display .fab-menu {
 }
 
 @media (max-width: 959px) {
-  .auth-screen__steps,
-  .auth-screen__features {
-    display: none;
+  .auth-screen {
+    overflow-x: hidden;
+    overflow-y: auto;
   }
-}
 
-@media (max-width: 860px) {
+  .auth-screen__header {
+    padding-top: max(0.85rem, env(safe-area-inset-top, 0px));
+  }
+
   .auth-screen__body {
     grid-template-columns: minmax(0, 1fr);
     align-content: start;
-    padding-top: 1.5rem;
+    gap: 0.9rem;
+    padding-top: 0.4rem;
+    padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
   }
-  .auth-screen__panel {
+
+  .auth-screen__intro {
     order: 1;
+    width: min(100%, 28.5rem);
+    gap: 0.4rem;
+  }
+
+  .auth-screen__intro h1 {
+    font-size: clamp(1.4rem, 6.4vw, 1.9rem);
+  }
+
+  .auth-screen__script {
+    font-size: clamp(1.45rem, 6vw, 2rem);
+  }
+
+  .auth-screen__note {
+    font-size: 0.86rem;
+  }
+
+  .auth-screen__scene {
+    display: block;
+    margin-top: 0.25rem;
+  }
+
+  .auth-screen__scene img {
+    height: clamp(120px, 28vw, 160px);
+  }
+
+  .auth-screen__panel {
+    order: 2;
+  }
+
+  .auth-screen__steps,
+  .auth-screen__features {
+    display: grid;
+    order: 3;
+    margin-top: 0.25rem;
+  }
+
+  .auth-screen__header .brand-mark__text small {
+    display: block;
   }
 }
 
 @media (max-width: 520px) {
-  .auth-screen__header .brand-mark__text small {
-    display: none;
+  .auth-screen__home {
+    padding: 0 0.7rem;
+    font-size: 0.74rem;
   }
   .auth-screen__intro h1 {
-    font-size: 1.75rem;
+    font-size: 1.45rem;
   }
   .landing .auth-screen__panel {
-    padding: 1.35rem 1.1rem;
+    padding: 1.2rem 0.95rem;
     border-radius: 20px;
   }
   .landing .auth-screen__panel .field-row,
