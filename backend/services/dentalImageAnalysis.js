@@ -9,6 +9,45 @@
 const DISCLAIMER =
   "AI-generated information is preliminary and does not replace examination or diagnosis by a licensed dentist.";
 
+const ASSESSMENT_SECTIONS = [
+  "Image Observations",
+  "Potential Areas of Concern",
+  "Preliminary Assessment",
+  "Recommended Next Steps",
+  "Disclaimer",
+];
+
+function parseAssessmentSections(text) {
+  const source = String(text || "");
+  const sections = {};
+  for (const title of ASSESSMENT_SECTIONS) {
+    const next = ASSESSMENT_SECTIONS.filter((item) => item !== title).join("|");
+    const match = source.match(
+      new RegExp(
+        `(?:^|\\n)\\s*(?:#{1,3}\\s*)?${title}\\s*:?\\s*([\\s\\S]*?)(?=\\n\\s*(?:#{1,3}\\s*)?(?:${next})\\s*:?|$)`,
+        "i"
+      )
+    );
+    if (match) sections[title] = match[1].trim();
+  }
+  return sections;
+}
+
+function formatStructuredAssessment(text) {
+  const sections = parseAssessmentSections(text);
+  const hasCore =
+    sections["Image Observations"] ||
+    sections["Potential Areas of Concern"] ||
+    sections["Preliminary Assessment"];
+  if (!hasCore) return null;
+  const lines = ["AI-Assisted Preliminary Dental X-ray Assessment"];
+  for (const title of ASSESSMENT_SECTIONS) {
+    const body = sections[title] || (title === "Disclaimer" ? DISCLAIMER : "Not enough information from this image.");
+    lines.push("", `${title}`, body);
+  }
+  return { text: lines.join("\n"), sections };
+}
+
 const IMAGE_MIME = {
   jpeg: "image/jpeg",
   png: "image/png",
@@ -104,26 +143,37 @@ async function analyzeDentalImageBuffer({
   }
 
   const prompt = `You are Amethyst Dental's patient AI assistant inside DentaSync.
-The patient uploaded a dental photo or X-ray. Do not repeat names, chart numbers, or dates that look like patient identifiers.
-Patient note: ${question || "(none)"}
+The patient uploaded a dental X-ray or dental photo. Analyze ONLY the attached image. Do not use the filename, the patient note, or assumed contents as evidence.
+Patient note (context only, not evidence): ${question || "(none)"}
 
 Reply in the same language the patient used (English, Filipino/Tagalog, or mixed Taglish). If the note is empty, use English.
 
-Provide PRELIMINARY observations only. You MUST NOT diagnose, prescribe medication, or decide treatment from the image alone.
-If the image is blurry, dark, or too small to see tooth shapes, say you cannot identify features and do not invent them.
-If the image is not a dental photo or X-ray, say so and do not describe teeth.
-Suggest questions the patient can ask their dentist. Do not sound certain.
+STRICT SAFETY RULES:
+- This is a preliminary informational review only. Never give a definitive diagnosis.
+- Never prescribe medication. Never recommend invasive procedures.
+- Never invent tooth numbers, measurements, or abnormalities.
+- Only name a specific tooth when its location is reliably visible. Otherwise say the location cannot be determined.
+- Use cautious phrases: "possible signs of", "may suggest", "requires professional evaluation".
+- If the image is blurry, cropped, poorly contrasted, wrongly oriented, non-dental, or otherwise not assessable, say so and do not fill the sections with invented findings.
+- Do not claim the image is normal when relevant structures cannot be assessed.
+- Distinguish visible observations from uncertain interpretations.
 
-Respond in plain text with short sections:
-1) Image quality
-2) Possible FDI tooth number(s) if reasonably visible (examples: 11, 16, 26, 36, 46). Say "uncertain" if unclear.
-3) Possible visible tooth surface if applicable (occlusal, incisal, buccal, facial, lingual, palatal, mesial, distal) or "uncertain"
-4) Possible visible feature a dentist should review (preliminary only)
-5) Questions to ask the dentist
+When the image is assessable, you may describe possible findings involving dental caries, periapical radiolucencies, bone loss or periodontal changes, impacted or partially erupted teeth, suspected fractures or structural abnormalities, and other areas that need a dentist. Identify teeth, molar regions, jawbone, and visible structures only when they can actually be seen.
 
-${sensitivityPrompt(diagnosticsSensitivity)}
+Respond in plain text with exactly these headings:
+Image Observations
+Potential Areas of Concern
+Preliminary Assessment
+Recommended Next Steps
+Disclaimer
 
-Always end with: ${DISCLAIMER}`;
+Image Observations: describe only structures that can actually be observed.
+Potential Areas of Concern: possible findings and location when identifiable. State when evidence is insufficient.
+Preliminary Assessment: what the observations may suggest, using cautious language. If the image cannot be assessed, say that here.
+Recommended Next Steps: recommend evaluation by a licensed dentist, and further examination or imaging when appropriate.
+Disclaimer: ${DISCLAIMER}
+
+${sensitivityPrompt(diagnosticsSensitivity)}`;
 
   const { resolvedGeminiModel, geminiGenerateUrl, geminiRequestTimeoutMs } = require("./geminiModel");
   const model = resolvedGeminiModel();
@@ -206,12 +256,19 @@ Always end with: ${DISCLAIMER}`;
         const surfaceMatch = text.match(
           /\b(occlusal|incisal|buccal|facial|lingual|palatal|mesial|distal)\b/i
         );
+        const structured = formatStructuredAssessment(text);
+        const summary = structured
+          ? structured.text
+          : text.includes(DISCLAIMER)
+            ? text
+            : `${text}\n\nDisclaimer\n${DISCLAIMER}`;
 
         return {
           status: "completed",
-          summary: text.includes(DISCLAIMER) ? text : `${text}\n\n${DISCLAIMER}`,
+          summary,
           findings: {
             raw: text,
+            sections: structured?.sections || null,
             possibleToothNumber: toothMatch ? toothMatch[1] : null,
             possibleSurface: surfaceMatch ? surfaceMatch[1].toLowerCase() : null,
           },
@@ -268,8 +325,11 @@ async function readOwnedPatientImage(db, uploadDirectory, userId, documentId) {
 }
 
 module.exports = {
-  analyzeDentalImageBuffer,
-  prepareImageForProvider,
-  readOwnedPatientImage,
   DISCLAIMER,
+  ASSESSMENT_SECTIONS,
+  parseAssessmentSections,
+  formatStructuredAssessment,
+  prepareImageForProvider,
+  analyzeDentalImageBuffer,
+  readOwnedPatientImage,
 };

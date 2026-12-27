@@ -241,3 +241,60 @@ test("corrupt, unsupported, and failed image calls do not claim an examination",
     else process.env.GEMINI_API_KEY = previousKey;
   }
 });
+
+test("structured X-ray assessment keeps model sections and does not invent findings", async () => {
+  const previousKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "unit-test-credential";
+  const originalFetch = global.fetch;
+  const image = await sharp({
+    create: { width: 24, height: 24, channels: 3, background: { r: 20, g: 20, b: 20 } },
+  })
+    .jpeg()
+    .toBuffer();
+  const mocked = [
+    "Image Observations",
+    "A periapical-style radiograph shows several posterior teeth and surrounding bone. Image quality is adequate.",
+    "Potential Areas of Concern",
+    "Possible signs of a radiolucency near one posterior root. Location cannot be numbered reliably.",
+    "Preliminary Assessment",
+    "The visible area may suggest a finding that requires professional evaluation. This is not a diagnosis.",
+    "Recommended Next Steps",
+    "Please have a licensed dentist examine this image and the tooth in person.",
+    "Disclaimer",
+    "AI-generated information is preliminary and does not replace examination or diagnosis by a licensed dentist.",
+  ].join("\n");
+  let sentImage = false;
+  global.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    sentImage = Boolean(body.contents?.[0]?.parts?.[1]?.inline_data?.data);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        candidates: [{ content: { parts: [{ text: mocked }] } }],
+      }),
+    };
+  };
+  try {
+    const result = await analyzeDentalImageBuffer({
+      buffer: image,
+      mimeType: "image/jpeg",
+      fileName: "patient-name-xray.jpg",
+      question: "please diagnose this",
+    });
+    assert.equal(sentImage, true);
+    assert.equal(result.status, "completed");
+    assert.match(result.summary, /AI-Assisted Preliminary Dental X-ray Assessment/);
+    assert.match(result.summary, /Image Observations/);
+    assert.match(result.summary, /Potential Areas of Concern/);
+    assert.match(result.summary, /Preliminary Assessment/);
+    assert.match(result.summary, /Recommended Next Steps/);
+    assert.match(result.summary, /Disclaimer/);
+    assert.equal(result.findings.sections["Image Observations"].includes("posterior teeth"), true);
+    assert.doesNotMatch(result.summary, /patient-name/);
+  } finally {
+    global.fetch = originalFetch;
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+  }
+});

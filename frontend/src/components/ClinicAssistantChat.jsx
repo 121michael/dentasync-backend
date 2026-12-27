@@ -28,6 +28,31 @@ const SUGGESTED_PROMPTS = [
   { icon: UsersRound, label: "Queue status", text: "What is my current queue number?" },
 ];
 
+function AssessmentCard({ analysis, text }) {
+  const sections = analysis?.sections;
+  if (!sections) return <p>{text}</p>;
+  const order = [
+    "Image Observations",
+    "Potential Areas of Concern",
+    "Preliminary Assessment",
+    "Recommended Next Steps",
+    "Disclaimer",
+  ];
+  return (
+    <div className="xray-assessment">
+      <p className="xray-assessment__title">AI-Assisted Preliminary Dental X-ray Assessment</p>
+      {order.map((title) =>
+        sections[title] ? (
+          <section key={title}>
+            <h4>{title}</h4>
+            <p>{sections[title]}</p>
+          </section>
+        ) : null
+      )}
+    </div>
+  );
+}
+
 function sourceLabel(source) {
   const key = String(source || "").toLowerCase();
   if (key.includes("patient")) return "Your visit";
@@ -480,7 +505,11 @@ export function ClinicAssistantChat({ compact = false, onMinimize, visible = tru
                 {item.role === "assistant" ? (
                   <span className="assistant-bubble__name">Amethyst Assistant</span>
                 ) : null}
-                <p>{item.text}</p>
+                {item.analysis?.sections ? (
+                  <AssessmentCard analysis={item.analysis} text={item.text} />
+                ) : (
+                  <p>{item.text}</p>
+                )}
                 {item.attachmentPreview ? (
                   <img className="assistant-bubble__photo" src={item.attachmentPreview} alt="" />
                 ) : null}
@@ -509,10 +538,11 @@ export function ClinicAssistantChat({ compact = false, onMinimize, visible = tru
               </span>
               <div>
                 <span className="assistant-bubble__name">Amethyst Assistant</span>
-                <p className="assistant-typing" aria-label={messages.at(-1)?.attachmentName ? "Reviewing image" : "Thinking"}>
+                <p className="assistant-typing" aria-label={messages.at(-1)?.attachmentName ? "Analyzing X-ray" : "Thinking"}>
                   <i />
                   <i />
                   <i />
+                  {messages.at(-1)?.attachmentName ? <span>Analyzing X-ray…</span> : null}
                 </p>
               </div>
             </article>
@@ -579,7 +609,7 @@ export function ClinicAssistantChat({ compact = false, onMinimize, visible = tru
             className="button button--primary"
             disabled={busy || !available || (!input.trim() && !attachment)}
           >
-            <SendHorizontal size={16} /> Send
+            <SendHorizontal size={16} /> {attachment ? "Analyze X-ray" : "Send"}
           </button>
         </form>
       </div>

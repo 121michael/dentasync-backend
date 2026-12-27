@@ -10507,6 +10507,36 @@ body.is-queue-display .staff-mobile-nav {
   border-bottom-left-radius: 8px;
   box-shadow: var(--shadow-sm);
 }
+.xray-assessment {
+  display: grid;
+  gap: 0.65rem;
+  margin-top: 0.35rem;
+}
+.xray-assessment__title {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: var(--amethyst-800);
+}
+.xray-assessment section {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 12px;
+  background: #fbf8ff;
+  border: 1px solid rgba(115, 59, 170, 0.12);
+}
+.xray-assessment h4 {
+  margin: 0;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--amethyst-700);
+}
+.xray-assessment p {
+  margin: 0;
+  line-height: 1.45;
+}
 .assistant-bubble--user {
   justify-self: end;
   color: #fff;

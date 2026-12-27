@@ -2780,7 +2780,7 @@ function createPatientPortalRouter({
         analysis.summary ||
           "Your dental image was saved for your care team. Preliminary automated analysis is unavailable.",
       ];
-      if (analysis.possibleToothNumber) {
+      if (analysis.possibleToothNumber && !analysis.findings?.sections) {
         answerParts.unshift(
           `Possible finding: tooth ${analysis.possibleToothNumber}${
             analysis.possibleSurface ? `, likely ${analysis.possibleSurface} surface` : ""
@@ -2801,6 +2801,7 @@ function createPatientPortalRouter({
           fileName: req.file.originalname,
           possibleToothNumber: analysis.possibleToothNumber,
           possibleSurface: analysis.possibleSurface,
+          sections: analysis.findings?.sections || null,
           disclaimer: analysis.disclaimer || IMAGE_ANALYSIS_DISCLAIMER,
         },
       });
