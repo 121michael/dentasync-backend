@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useRef, useState } from "react";
 import { Camera, CheckCircle2, FileText, Image as ImageIcon, Plus, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { ApiError, api } from "../api";
@@ -144,7 +144,42 @@ function syncFullName(patient) {
   };
 }
 
+class SyncPageBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <section className="admin-panel">
+          <h1>Sync Data could not open</h1>
+          <p>The page hit an error. The admin sidebar is still available. Refresh this page, or try the upload again.</p>
+          <p className="inline-alert inline-alert--error">{this.state.error.message || "Unexpected Sync Data error."}</p>
+          <button type="button" className="button button--primary" onClick={() => this.setState({ error: null })}>
+            Try again
+          </button>
+        </section>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function AdminSyncPage() {
+  return (
+    <SyncPageBoundary>
+      <AdminSyncPageContent />
+    </SyncPageBoundary>
+  );
+}
+
+function AdminSyncPageContent() {
   const { pushToast } = useAdminUi();
   const [searchParams, setSearchParams] = useSearchParams();
   const videoRef = useRef(null);
@@ -168,6 +203,7 @@ export function AdminSyncPage() {
   const [busy, setBusy] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [matchInfo, setMatchInfo] = useState(null);
+  const [decision, setDecision] = useState(null);
   const [savedRecord, setSavedRecord] = useState(null);
   const [selectedMatchId, setSelectedMatchId] = useState("");
   const [conflictIndex, setConflictIndex] = useState(0);
