@@ -58,7 +58,9 @@ export function AdminBackupPage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
-  const [details, setDetails] = useState(null);
+  const [contents, setContents] = useState(null);
+  const [contentsError, setContentsError] = useState("");
+  const [contentsQuery, setContentsQuery] = useState("");
   const [recovery, setRecovery] = useState(null);
   const [restorePhrase, setRestorePhrase] = useState("");
   const [schedule, setSchedule] = useState("manual");
@@ -287,7 +289,29 @@ export function AdminBackupPage() {
     }
   }
 
-  async function downloadBackup(backup) {
+  async function previewFile(backupId, file) {
+    const token = localStorage.getItem("amethyst_access_token");
+    const response = await fetch(`/api/admin/backups/${encodeURIComponent(backupId)}/contents/files?file=${encodeURIComponent(file.fileName)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!response.ok) {
+      setContentsError("Preview is not available for this file.");
+      return;
+    }
+    const blob = await response.blob();
+    window.open(URL.createObjectURL(blob), "_blank", "noopener");
+  }
+    setContentsError("");
+    setContentsQuery("");
+    setContents({ loading: true, backupId: backup.id, summary: backup });
+    try {
+      const response = await api.getAdminBackupContents(backup.id);
+      setContents({ loading: false, ...response.contents });
+    } catch (requestError) {
+      setContents({ loading: false, backupId: backup.id });
+      setContentsError(requestError.message || "Contents could not be verified.");
+    }
+  }
     try {
       await api.downloadAdminBackup(backup.id, backup.fileName);
       pushToast("Backup download started.");
@@ -585,6 +609,9 @@ export function AdminBackupPage() {
                         <button type="button" className="button button--secondary button--compact" onClick={() => setDetails(backup)}>
                           <Eye size={14} /> Details
                         </button>
+                        <button type="button" className="button button--secondary button--compact" onClick={() => openContents(backup)}>
+                          View Contents
+                        </button>
                         <button
                           type="button"
                           className="button button--secondary button--compact"
@@ -725,7 +752,64 @@ export function AdminBackupPage() {
         </AdminModal>
       ) : null}
 
-      {recovery ? (
+      {contents ? (
+        <AdminModal title="Backup contents" onClose={() => setContents(null)} wide>
+          {contents.loading ? <LoadingState label="Reading this backup…" /> : null}
+          {contentsError ? <ErrorState message={contentsError} /> : null}
+          {!contents.loading ? (
+            <>
+              <dl className="admin-backup-meta">
+                <div><dt>Backup ID</dt><dd>{contents.backupId}</dd></div>
+                <div><dt>Created</dt><dd>{formatAdminDateTime(contents.createdAt)}</dd></div>
+                <div><dt>Format</dt><dd>{contents.format || "unknown"}</dd></div>
+                <div><dt>Size</dt><dd>{bytesLabel(contents.byteSize)}</dd></div>
+                <div><dt>Tables</dt><dd>{contents.tableCount ?? "unknown"}</dd></div>
+                <div><dt>Records</dt><dd>{contents.recordCount ?? "unknown"}</dd></div>
+                <div><dt>Included files</dt><dd>{contents.includedFileCount ?? 0}</dd></div>
+                <div><dt>Missing files</dt><dd>{contents.missingFileCount ?? 0}</dd></div>
+                <div><dt>Verification</dt><dd>{contents.verificationStatus || "unverified"}</dd></div>
+                <div><dt>Restore test</dt><dd>{contents.restoreTestStatus || "not_run"}</dd></div>
+              </dl>
+              {contents.limitation ? <p className="muted">{contents.limitation}</p> : null}
+              {(contents.categories || []).map((category) => (
+                <details key={category.id} className="backup-contents__category">
+                  <summary>{category.label} · {category.countStatus === "unknown" ? "count unknown" : `${category.recordCount} records`}</summary>
+                  <ul>
+                    {category.tables.map((table) => (
+                      <li key={table.table}>{table.table}: {table.countStatus === "unknown" ? "not verified" : table.recordCount}</li>
+                    ))}
+                  </ul>
+                </details>
+              ))}
+              <label className="field">
+                <span>Search files</span>
+                <input value={contentsQuery} onChange={(event) => setContentsQuery(event.target.value)} placeholder="File name" />
+              </label>
+              <ul className="backup-contents__files">
+                {(contents.files || [])
+                  .filter((file) => file.fileName.toLowerCase().includes(contentsQuery.toLowerCase()))
+                  .map((file) => (
+                    <li key={file.fileName}>
+                      <strong>{file.fileName}</strong>
+                      <span>{file.fileType}</span>
+                      <span>{file.byteSize ? bytesLabel(file.byteSize) : "size unknown"}</span>
+                      <span className={`admin-status ${file.status === "missing" ? "admin-status--interrupted" : ""}`}>{file.status}</span>
+                      {file.previewAvailable && (file.fileType === "image" || file.fileType === "pdf") ? (
+                        <button type="button" className="button button--secondary button--compact" onClick={() => previewFile(contents.backupId, file)}>
+                          Preview
+                        </button>
+                      ) : null}
+                    </li>
+                  ))}
+              </ul>
+              {!(contents.files || []).length ? <p className="muted">No file manifest was stored in this backup.</p> : null}
+            </>
+          ) : null}
+          <div className="admin-modal__actions">
+            <button type="button" className="button button--secondary" onClick={() => setContents(null)}>Close</button>
+          </div>
+        </AdminModal>
+      ) : null}
         <AdminModal title="Recovery workflow" onClose={() => setRecovery(null)} wide>
           <ol className="admin-backup-steps">
             <li className={recovery.step >= 1 ? "is-current" : ""}>

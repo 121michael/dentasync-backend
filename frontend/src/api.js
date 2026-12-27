@@ -782,7 +782,8 @@ export const api = {
   downloadAdminExport: (report) =>
     download(`/admin/export/${encodeURIComponent(report)}`, `${report}-export.csv`),
   getAdminBackups: () => request("/admin/backups"),
-  getAdminBackup: (id) => request(`/admin/backups/${encodeURIComponent(id)}`),
+  previewAdminBackupFile: (id, fileName) =>
+    request(`/admin/backups/${encodeURIComponent(id)}/contents/files?file=${encodeURIComponent(fileName)}`, { headers: { Accept: "*/*" } }),
   createAdminBackup: () => request("/admin/backups", { method: "POST" }),
   createAdminPostgresBackup: () => request("/admin/backups/postgres", { method: "POST" }),
   testRestoreAdminDump: (id) =>

@@ -191,6 +191,35 @@ function attachAdminBackupRoutes(router, { db }) {
     }
   });
 
+  router.get("/backups/:id/contents/files", async (req, res) => {
+    try {
+      const id = stringValue(req.params.id, 80);
+      const fileName = stringValue(req.query.file, 240);
+      const file = await backups.previewArchiveFile(id, fileName);
+      if (!file) {
+        return res.status(404).json({ message: "This file is not available for preview in the archive." });
+      }
+      res.setHeader("Content-Type", file.contentType);
+      res.setHeader("Content-Disposition", "inline");
+      return res.send(file.buffer);
+    } catch (error) {
+      return sendServiceError(res, error, "Unable to preview backup file.");
+    }
+  });
+
+  router.get("/backups/:id/contents", async (req, res) => {
+    try {
+      const id = stringValue(req.params.id, 80);
+      const contents = await backups.describeBackupContents(id);
+      if (!contents) {
+        return res.status(404).json({ message: "Backup not found." });
+      }
+      return res.json({ contents });
+    } catch (error) {
+      return sendServiceError(res, error, "Unable to read backup contents.");
+    }
+  });
+
   router.get("/backups/:id/download", async (req, res) => {
     try {
       const id = stringValue(req.params.id, 80);

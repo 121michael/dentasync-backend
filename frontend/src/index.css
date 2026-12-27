@@ -8135,7 +8135,34 @@ body.is-queue-display .staff-mobile-nav {
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
-.admin-backup-meta dd {
+.backup-contents__category {
+  margin: 0.6rem 0;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.backup-contents__category summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.backup-contents__files {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.backup-contents__files li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.8rem;
+  align-items: center;
+  padding: 0.45rem 0;
+  border-top: 1px solid var(--line);
+}
   margin: 0.2rem 0 0;
   font-size: 0.84rem;
   font-weight: 650;

@@ -261,6 +261,142 @@ function pitrStatus(env = process.env) {
   };
 }
 
+const BACKUP_CONTENT_CATEGORIES = [
+  { id: "patients", label: "Patient records", test: (name) => /patient|users|dependent/.test(name) && !/staff|dentist/.test(name) },
+  { id: "appointments", label: "Appointments", test: (name) => /appointment|schedule/.test(name) },
+  { id: "treatments", label: "Dental records and treatment history", test: (name) => /treatment|dental_chart|chart/.test(name) },
+  { id: "prescriptions", label: "Prescriptions", test: (name) => /prescription/.test(name) },
+  { id: "billing", label: "Billing and payments", test: (name) => /invoice|payment|billing|receipt/.test(name) },
+  { id: "documents", label: "Dental documents", test: (name) => /document/.test(name) },
+  { id: "images", label: "X-rays and uploaded images", test: (name) => /upload|blob|xray|image/.test(name) },
+  { id: "staff", label: "Clinic staff and dentists", test: (name) => /staff|dentist/.test(name) },
+  { id: "branches", label: "Branch management", test: (name) => /branch/.test(name) },
+  { id: "queue", label: "Queue records", test: (name) => /queue/.test(name) },
+  { id: "rfid", label: "RFID records", test: (name) => /rfid/.test(name) },
+  { id: "notifications", label: "Notifications", test: (name) => /notification|sms/.test(name) },
+];
+
+function fileKind(name = "") {
+  const ext = String(name).split(".").pop().toLowerCase();
+  if (["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) return "image";
+  if (ext === "pdf") return "pdf";
+  return ext || "file";
+}
+
+function extractArchiveFile(row, fileName) {
+  if (!row?.payload) return null;
+  let archivePayload = null;
+  try {
+    const raw = Buffer.isBuffer(row.payload) ? row.payload : Buffer.from(row.payload);
+    archivePayload = gunzipJson(unwrapArchive(raw));
+  } catch {
+    return null;
+  }
+  const files = archivePayload?.files?.included || [];
+  const match = files.find((file) => (file.relativePath || file.storedName) === fileName);
+  if (!match?.contentBase64) return null;
+  const kind = fileKind(fileName);
+  if (kind !== "image" && kind !== "pdf") return null;
+  return {
+    fileName,
+    contentType: kind === "pdf" ? "application/pdf" : `image/${fileName.split(".").pop().toLowerCase() === "jpg" ? "jpeg" : fileName.split(".").pop().toLowerCase()}`,
+    buffer: Buffer.from(match.contentBase64, "base64"),
+  };
+}
+
+function safeFileEntry(file = {}) {
+  return {
+    fileName: file.relativePath || file.storedName || file.fileName || "unknown",
+    fileType: fileKind(file.relativePath || file.storedName || file.fileName || ""),
+    byteSize: Number(file.byteSize || file.size || 0) || null,
+    status: file.reason || file.included === false ? "missing" : "included",
+    reason: file.reason || null,
+    previewAvailable: Boolean(file.contentBase64 || file.previewAvailable),
+  };
+}
+
+function buildBackupContents(row = {}) {
+  const isDump = row.archive_format === ARCHIVE_FORMAT || String(row.file_name || "").toLowerCase().endsWith(".dump");
+  const dumpManifest = typeof row.dump_manifest === "string"
+    ? JSON.parse(row.dump_manifest || "{}")
+    : (row.dump_manifest || {});
+  let archivePayload = null;
+  if (row.payload) {
+    try {
+      const raw = Buffer.isBuffer(row.payload) ? row.payload : Buffer.from(row.payload);
+      archivePayload = gunzipJson(unwrapArchive(raw));
+    } catch {
+      archivePayload = null;
+    }
+  }
+
+  const storedCounts = dumpManifest.rowCounts || archivePayload?.rowCounts || null;
+  const tableNames = Array.isArray(row.table_names) && row.table_names.length
+    ? row.table_names
+    : Object.keys(storedCounts || {});
+  const countsVerified = Boolean(storedCounts);
+  const categories = BACKUP_CONTENT_CATEGORIES.map((category) => ({
+    id: category.id,
+    label: category.label,
+    tables: [],
+    recordCount: 0,
+    countStatus: countsVerified ? "included" : "unknown",
+  }));
+  const other = { id: "other", label: "Other application data included in the backup", tables: [], recordCount: 0, countStatus: countsVerified ? "included" : "unknown" };
+
+  for (const name of tableNames) {
+    const count = countsVerified ? Number(storedCounts[name] || 0) : null;
+    const entry = { table: name, recordCount: count, countStatus: countsVerified ? "included" : "unknown" };
+    const match = BACKUP_CONTENT_CATEGORIES.find((rule) => rule.test(name));
+    const target = match ? categories.find((item) => item.id === match.id) : other;
+    target.tables.push(entry);
+    if (countsVerified) target.recordCount += count;
+  }
+
+  const rawFiles = Array.isArray(row.file_manifest)
+    ? row.file_manifest
+    : Array.isArray(archivePayload?.files?.included)
+      ? [...archivePayload.files.included, ...(archivePayload.files.omitted || [])]
+      : [];
+  const previewable = new Set(
+    (archivePayload?.files?.included || [])
+      .filter((file) => file?.contentBase64)
+      .map((file) => file.relativePath || file.storedName)
+      .filter(Boolean)
+  );
+  const files = rawFiles
+    .filter((file) => file && file.kind !== "coverage")
+    .map((file) => ({
+      ...safeFileEntry(file),
+      previewAvailable: previewable.has(file.relativePath || file.storedName || file.fileName),
+    }));
+  const missingFiles = files.filter((file) => file.status === "missing");
+  const includedFiles = files.filter((file) => file.status === "included");
+
+  return {
+    backupId: row.id,
+    createdAt: row.created_at || row.finished_at || null,
+    format: isDump ? ".dump" : ".dsb",
+    byteSize: Number(row.byte_size || 0),
+    tableCount: Number(row.table_count || tableNames.length || 0),
+    recordCount: countsVerified
+      ? Object.values(storedCounts).reduce((sum, value) => sum + Number(value || 0), 0)
+      : Number(row.row_count || 0) || null,
+    includedFileCount: includedFiles.length,
+    missingFileCount: missingFiles.length,
+    verificationStatus: row.verified_at ? "archive_checksum" : row.status === "success" ? "checksum_only" : "unverified",
+    restoreTestStatus: row.recovery_stage === STAGE_RESTORED ? "passed" : "not_run",
+    countsSource: countsVerified ? (dumpManifest.rowCounts ? "dump_manifest" : "archive_payload") : "unavailable",
+    limitation: isDump
+      ? "This .dump contains database tables only. Separately stored X-rays, PDFs, and images are not included."
+      : countsVerified
+        ? null
+        : "Per-table counts could not be verified from this archive. Live database counts are not shown.",
+    categories: [...categories, other].filter((item) => item.tables.length),
+    files,
+    readOnly: true,
+  };
+}
 function publicBackup(row) {
   if (!row) return null;
   const pipeline = row.pipeline_status || (row.status === "success" ? "completed" : row.status === "failed" ? "failed" : row.status);
@@ -1390,6 +1526,16 @@ function createBackupRecoveryService({
     };
   }
 
+  async function previewArchiveFile(id, fileName) {
+    const row = await getBackupRow(id, { includePayload: true });
+    if (!row) return null;
+    return extractArchiveFile(row, fileName);
+  }
+  async function describeBackupContents(id) {
+    const row = await getBackupRow(id, { includePayload: true });
+    if (!row) return null;
+    return buildBackupContents(row);
+  }
   async function getBackupRow(id, { includePayload = false } = {}) {
     const columns = includePayload
       ? "*"
@@ -2392,6 +2538,8 @@ function createBackupRecoveryService({
     createPostgresDump,
     testRestorePostgresDump,
     getBackupRow,
+    describeBackupContents,
+    previewArchiveFile,
     publicBackup,
     parseAndValidatePayload,
     validateBackup,
@@ -2477,6 +2625,7 @@ module.exports = {
   applySecretPolicy,
   wrapArchive,
   unwrapArchive,
+  buildBackupContents,
   createBackupRecoveryService,
   createBackupScheduleJob,
   createInternalBackupCronHandler,
