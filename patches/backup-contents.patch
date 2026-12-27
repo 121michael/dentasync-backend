@@ -1,11 +1,27 @@
 diff --git a/backend/routes/adminBackup.js b/backend/routes/adminBackup.js
-index db2aefd..2ff4a1a 100644
+index db2aefd..5d671eb 100644
 --- a/backend/routes/adminBackup.js
 +++ b/backend/routes/adminBackup.js
-@@ -191,6 +191,19 @@ function attachAdminBackupRoutes(router, { db }) {
+@@ -191,6 +191,35 @@ function attachAdminBackupRoutes(router, { db }) {
      }
    });
  
++  router.get("/backups/:id/contents/files", async (req, res) => {
++    try {
++      const id = stringValue(req.params.id, 80);
++      const fileName = stringValue(req.query.file, 240);
++      const file = await backups.previewArchiveFile(id, fileName);
++      if (!file) {
++        return res.status(404).json({ message: "This file is not available for preview in the archive." });
++      }
++      res.setHeader("Content-Type", file.contentType);
++      res.setHeader("Content-Disposition", "inline");
++      return res.send(file.buffer);
++    } catch (error) {
++      return sendServiceError(res, error, "Unable to preview backup file.");
++    }
++  });
++
 +  router.get("/backups/:id/contents", async (req, res) => {
 +    try {
 +      const id = stringValue(req.params.id, 80);
@@ -23,10 +39,10 @@ index db2aefd..2ff4a1a 100644
      try {
        const id = stringValue(req.params.id, 80);
 diff --git a/backend/services/backupRecovery.js b/backend/services/backupRecovery.js
-index a2424d3..6ab62e4 100644
+index a2424d3..ef505cf 100644
 --- a/backend/services/backupRecovery.js
 +++ b/backend/services/backupRecovery.js
-@@ -261,6 +261,112 @@ function pitrStatus(env = process.env) {
+@@ -261,6 +261,142 @@ function pitrStatus(env = process.env) {
    };
  }
  
@@ -50,6 +66,27 @@ index a2424d3..6ab62e4 100644
 +  if (["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) return "image";
 +  if (ext === "pdf") return "pdf";
 +  return ext || "file";
++}
++
++function extractArchiveFile(row, fileName) {
++  if (!row?.payload) return null;
++  let archivePayload = null;
++  try {
++    const raw = Buffer.isBuffer(row.payload) ? row.payload : Buffer.from(row.payload);
++    archivePayload = gunzipJson(unwrapArchive(raw));
++  } catch {
++    return null;
++  }
++  const files = archivePayload?.files?.included || [];
++  const match = files.find((file) => (file.relativePath || file.storedName) === fileName);
++  if (!match?.contentBase64) return null;
++  const kind = fileKind(fileName);
++  if (kind !== "image" && kind !== "pdf") return null;
++  return {
++    fileName,
++    contentType: kind === "pdf" ? "application/pdf" : `image/${fileName.split(".").pop().toLowerCase() === "jpg" ? "jpeg" : fileName.split(".").pop().toLowerCase()}`,
++    buffer: Buffer.from(match.contentBase64, "base64"),
++  };
 +}
 +
 +function safeFileEntry(file = {}) {
@@ -106,9 +143,18 @@ index a2424d3..6ab62e4 100644
 +    : Array.isArray(archivePayload?.files?.included)
 +      ? [...archivePayload.files.included, ...(archivePayload.files.omitted || [])]
 +      : [];
++  const previewable = new Set(
++    (archivePayload?.files?.included || [])
++      .filter((file) => file?.contentBase64)
++      .map((file) => file.relativePath || file.storedName)
++      .filter(Boolean)
++  );
 +  const files = rawFiles
 +    .filter((file) => file && file.kind !== "coverage")
-+    .map(safeFileEntry);
++    .map((file) => ({
++      ...safeFileEntry(file),
++      previewAvailable: previewable.has(file.relativePath || file.storedName || file.fileName),
++    }));
 +  const missingFiles = files.filter((file) => file.status === "missing");
 +  const includedFiles = files.filter((file) => file.status === "included");
 +
@@ -139,10 +185,15 @@ index a2424d3..6ab62e4 100644
  function publicBackup(row) {
    if (!row) return null;
    const pipeline = row.pipeline_status || (row.status === "success" ? "completed" : row.status === "failed" ? "failed" : row.status);
-@@ -1390,6 +1496,11 @@ function createBackupRecoveryService({
+@@ -1390,6 +1526,16 @@ function createBackupRecoveryService({
      };
    }
  
++  async function previewArchiveFile(id, fileName) {
++    const row = await getBackupRow(id, { includePayload: true });
++    if (!row) return null;
++    return extractArchiveFile(row, fileName);
++  }
 +  async function describeBackupContents(id) {
 +    const row = await getBackupRow(id, { includePayload: true });
 +    if (!row) return null;
@@ -151,15 +202,16 @@ index a2424d3..6ab62e4 100644
    async function getBackupRow(id, { includePayload = false } = {}) {
      const columns = includePayload
        ? "*"
-@@ -2392,6 +2503,7 @@ function createBackupRecoveryService({
+@@ -2392,6 +2538,8 @@ function createBackupRecoveryService({
      createPostgresDump,
      testRestorePostgresDump,
      getBackupRow,
 +    describeBackupContents,
++    previewArchiveFile,
      publicBackup,
      parseAndValidatePayload,
      validateBackup,
-@@ -2477,6 +2589,7 @@ module.exports = {
+@@ -2477,6 +2625,7 @@ module.exports = {
    applySecretPolicy,
    wrapArchive,
    unwrapArchive,
@@ -235,15 +287,16 @@ index 0000000..c9115f3
 +  assert.match(contents.limitation, /could not be verified/);
 +});
 diff --git a/frontend/src/api.js b/frontend/src/api.js
-index 68754d1..cd927b2 100644
+index 68754d1..0e0e05e 100644
 --- a/frontend/src/api.js
 +++ b/frontend/src/api.js
-@@ -782,7 +782,7 @@ export const api = {
+@@ -782,7 +782,8 @@ export const api = {
    downloadAdminExport: (report) =>
      download(`/admin/export/${encodeURIComponent(report)}`, `${report}-export.csv`),
    getAdminBackups: () => request("/admin/backups"),
 -  getAdminBackup: (id) => request(`/admin/backups/${encodeURIComponent(id)}`),
-+  getAdminBackupContents: (id) => request(`/admin/backups/${encodeURIComponent(id)}/contents`),
++  previewAdminBackupFile: (id, fileName) =>
++    request(`/admin/backups/${encodeURIComponent(id)}/contents/files?file=${encodeURIComponent(fileName)}`, { headers: { Accept: "*/*" } }),
    createAdminBackup: () => request("/admin/backups", { method: "POST" }),
    createAdminPostgresBackup: () => request("/admin/backups/postgres", { method: "POST" }),
    testRestoreAdminDump: (id) =>
@@ -288,7 +341,7 @@ index be6db77..580251c 100644
    font-size: 0.84rem;
    font-weight: 650;
 diff --git a/frontend/src/pages/AdminBackupPage.jsx b/frontend/src/pages/AdminBackupPage.jsx
-index 43195c0..5c03db3 100644
+index 43195c0..883f120 100644
 --- a/frontend/src/pages/AdminBackupPage.jsx
 +++ b/frontend/src/pages/AdminBackupPage.jsx
 @@ -58,7 +58,9 @@ export function AdminBackupPage() {
@@ -302,12 +355,23 @@ index 43195c0..5c03db3 100644
    const [recovery, setRecovery] = useState(null);
    const [restorePhrase, setRestorePhrase] = useState("");
    const [schedule, setSchedule] = useState("manual");
-@@ -287,7 +289,18 @@ export function AdminBackupPage() {
+@@ -287,7 +289,29 @@ export function AdminBackupPage() {
      }
    }
  
 -  async function downloadBackup(backup) {
-+  async function openContents(backup) {
++  async function previewFile(backupId, file) {
++    const token = localStorage.getItem("amethyst_access_token");
++    const response = await fetch(`/api/admin/backups/${encodeURIComponent(backupId)}/contents/files?file=${encodeURIComponent(file.fileName)}`, {
++      headers: token ? { Authorization: `Bearer ${token}` } : {},
++    });
++    if (!response.ok) {
++      setContentsError("Preview is not available for this file.");
++      return;
++    }
++    const blob = await response.blob();
++    window.open(URL.createObjectURL(blob), "_blank", "noopener");
++  }
 +    setContentsError("");
 +    setContentsQuery("");
 +    setContents({ loading: true, backupId: backup.id, summary: backup });
@@ -322,7 +386,7 @@ index 43195c0..5c03db3 100644
      try {
        await api.downloadAdminBackup(backup.id, backup.fileName);
        pushToast("Backup download started.");
-@@ -585,6 +598,9 @@ export function AdminBackupPage() {
+@@ -585,6 +609,9 @@ export function AdminBackupPage() {
                          <button type="button" className="button button--secondary button--compact" onClick={() => setDetails(backup)}>
                            <Eye size={14} /> Details
                          </button>
@@ -332,7 +396,7 @@ index 43195c0..5c03db3 100644
                          <button
                            type="button"
                            className="button button--secondary button--compact"
-@@ -725,7 +741,60 @@ export function AdminBackupPage() {
+@@ -725,7 +752,64 @@ export function AdminBackupPage() {
          </AdminModal>
        ) : null}
  
@@ -379,7 +443,11 @@ index 43195c0..5c03db3 100644
 +                      <span>{file.fileType}</span>
 +                      <span>{file.byteSize ? bytesLabel(file.byteSize) : "size unknown"}</span>
 +                      <span className={`admin-status ${file.status === "missing" ? "admin-status--interrupted" : ""}`}>{file.status}</span>
-+                      {file.reason ? <span>{file.reason}</span> : null}
++                      {file.previewAvailable && (file.fileType === "image" || file.fileType === "pdf") ? (
++                        <button type="button" className="button button--secondary button--compact" onClick={() => previewFile(contents.backupId, file)}>
++                          Preview
++                        </button>
++                      ) : null}
 +                    </li>
 +                  ))}
 +              </ul>
