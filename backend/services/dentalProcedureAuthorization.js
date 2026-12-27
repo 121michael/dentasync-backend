@@ -6,7 +6,7 @@ const path = require("path");
 const { loadClinicProfile } = require("./clinicAssistant");
 const { writeAdminAudit } = require("./adminAudit");
 const { renderAuthorizationPdf } = require("./dentalAuthorizationPdf");
-const { rememberFromFile, relativeFromAbs } = require("./clinicUploadBlobs");
+const { requireRememberFromFile } = require("./clinicUploadBlobs");
 
 const STATUSES = ["draft", "awaiting_signature", "signed", "superseded", "voided"];
 const ALLOWED_MIME = new Set(["application/pdf", "image/jpeg", "image/png"]);
@@ -562,10 +562,15 @@ async function saveUpload(db, { id, actor, role, file, signedCopyConfirmed, uplo
   } else {
     fs.writeFileSync(dest, buffer);
   }
-  await rememberFromFile(db, {
-    relativePath: relativeFromAbs(process.cwd(), dest),
-    filePath: dest,
-  }).catch(() => {});
+  try {
+    await requireRememberFromFile(db, {
+      relativePath: `uploads/dental-authorizations/${storedName}`,
+      filePath: dest,
+    });
+  } catch (error) {
+    fs.unlink(dest, () => {});
+    throw error;
+  }
 
   const previousStored = row.stored_name;
   const updated = await db.query(

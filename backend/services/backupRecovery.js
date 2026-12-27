@@ -401,7 +401,6 @@ function buildBackupContents(row = {}) {
 }
 function publicBackup(row) {
   if (!row) return null;
-  const pipeline = row.pipeline_status || (row.status === "success" ? "completed" : row.status === "failed" ? "failed" : row.status);
   const storageClass = row.storage_class || "legacy_database";
   const offsiteVerified = row.offsite_verified === true || row.offsite_verified === "t";
   const isDump = row.archive_format === ARCHIVE_FORMAT || String(row.file_name || "").toLowerCase().endsWith(".dump");
@@ -417,6 +416,12 @@ function publicBackup(row) {
         included: Array.isArray(row.file_manifest) ? row.file_manifest : [],
         omitted: Array.isArray(row.file_manifest) ? row.file_manifest.filter((file) => file?.reason) : [],
       });
+  // Coverage is authoritative when an older row says "completed" despite a
+  // manifest that records missing referenced uploads.
+  const incompleteFiles = !isDump && fileCoverage.status === "incomplete";
+  const pipeline = incompleteFiles
+    ? "incomplete"
+    : row.pipeline_status || (row.status === "success" ? "completed" : row.status === "failed" ? "failed" : row.status);
   return {
     id: row.id,
     backupType: row.backup_type,
@@ -465,7 +470,11 @@ function publicBackup(row) {
     limitedFileCoverage: isDump || fileCoverage.status === "incomplete" || fileCoverage.status === "database_only",
     legacyDatabaseStored: Boolean(row.payload) || storageClass === "legacy_database" || storageClass === "both",
     downloadable: row.status === "success" && Number(row.byte_size || 0) > 0,
-    restorable: row.status === "success" && Number(row.byte_size || 0) > 0 && Boolean(row.checksum_sha256),
+    restorable:
+      row.status === "success" &&
+      !incompleteFiles &&
+      Number(row.byte_size || 0) > 0 &&
+      Boolean(row.checksum_sha256),
   };
 }
 
@@ -1149,6 +1158,7 @@ function createBackupRecoveryService({
           pgDump.status,
           wrappedPostgres.encryption,
           scheduleSlot,
+          files.complete ? "completed" : "incomplete",
         ];
         let saved;
         try {
@@ -1165,7 +1175,7 @@ function createBackupRecoveryService({
                  payload = $9,
                  error_detail = NULL,
                  finished_at = CURRENT_TIMESTAMP,
-                 pipeline_status = 'completed',
+                 pipeline_status = $20,
                  storage_class = $10,
                  offsite_object_key = $11,
                  offsite_verified = $12,
@@ -1184,6 +1194,11 @@ function createBackupRecoveryService({
           );
         } catch (error) {
           if (error?.code !== "42703") throw error;
+          if (!files.complete) {
+            throw new Error(
+              "Backup schema cannot record incomplete file coverage. Apply the current Backup & Recovery migration before creating this backup."
+            );
+          }
           saved = await db.query(
             `UPDATE admin_portal_backups
              SET status = 'success',
@@ -2019,9 +2034,7 @@ function createBackupRecoveryService({
         error.status = 400;
         throw error;
       }
-      const parsed = parseAndValidatePayload(await loadArchiveBuffer(row), row.checksum_sha256, {
-        allowIncompleteFiles: true,
-      });
+      const parsed = parseAndValidatePayload(await loadArchiveBuffer(row), row.checksum_sha256);
       const packedFiles = (parsed.files?.included || []).filter((file) => file?.contentBase64 && file?.kind !== "coverage");
       validatePackedRestoreManifest(packedFiles, { roots: DEFAULT_ROOTS });
       const coverage = describeFileCoverage(parsed.files || {});

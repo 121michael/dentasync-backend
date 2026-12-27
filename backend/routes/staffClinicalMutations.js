@@ -8,7 +8,7 @@ const clinicalPatients = require("../services/clinicalPatients");
 const patientData = require("../services/patientData");
 const recordAccess = require("../services/recordAccess");
 const medicalDocuments = require("../services/medicalDocuments");
-const { rememberFromFile, resolveStoredDocument } = require("../services/clinicUploadBlobs");
+const { requireRememberFromFile, resolveStoredDocument } = require("../services/clinicUploadBlobs");
 const { writeAdminAudit } = require("../services/adminAudit");
 const { isReviewableQueueStatus } = require("../services/queueStatuses");
 const { finalizeNeedsReviewVisit } = require("../services/queueDayClosure");
@@ -591,6 +591,10 @@ function attachStaffClinicalMutations(router, { db, requireStaffEligibleRecord, 
         }
         const documentId = crypto.randomUUID();
         const originalName = String(req.file.originalname || "x-ray").replace(/[\r\n"]/g, "").slice(0, 200);
+        await requireRememberFromFile(db, {
+          relativePath: `uploads/patient-portal/${req.file.filename}`,
+          filePath: req.file.path,
+        });
         try {
           await db.query(
             `INSERT INTO patient_portal_documents (
@@ -622,10 +626,6 @@ function attachStaffClinicalMutations(router, { db, requireStaffEligibleRecord, 
             ]
           );
         }
-        rememberFromFile(db, {
-          relativePath: `uploads/patient-portal/${req.file.filename}`,
-          filePath: req.file.path,
-        }).catch(() => {});
         writeAdminAudit(db, {
           actorId: String(req.staff.id),
           actorName: staffName(req),

@@ -7,7 +7,7 @@ const { generatePrescriptionPdf, rasterizePrescriptionPdf } = require("./prescri
 const { sendMailMessage, emailDeliveryIsConfigured } = require("./emailDelivery");
 const { withPrescriptionSchema } = require("./prescriptionSchema");
 const { listAssignments } = require("./branchAccess");
-const { rememberBlob, rememberFromFile } = require("./clinicUploadBlobs");
+const { requireRememberBlob, requireRememberFromFile } = require("./clinicUploadBlobs");
 
 const DEFAULT_UPLOAD_DIR = path.join(process.cwd(), "uploads", "prescriptions");
 const SIGNATURE_DIR = path.join(process.cwd(), "uploads", "prescription-signatures");
@@ -1156,10 +1156,10 @@ async function authorize(db, { dentist, prescriptionId, signaturePng }) {
     const storedName = `${versionRow.id}.png`;
     storedPath = path.join(signatureDirectory(), storedName);
     fs.writeFileSync(storedPath, png, { mode: 0o600 });
-    await rememberFromFile(client, {
+    await requireRememberFromFile(client, {
       relativePath: `uploads/prescription-signatures/${storedName}`,
       filePath: storedPath,
-    }).catch(() => {});
+    });
     await client.query(
       `INSERT INTO prescription_signatures (
          id, prescription_id, version_id, content_hash, dentist_id, stored_name, confirmation_phrase
@@ -1359,10 +1359,19 @@ async function generateOrRetrievePdf(db, {
     signaturePng: fs.readFileSync(signaturePath),
   });
   fs.writeFileSync(filePath, buffer);
-  await rememberBlob(db, {
-    relativePath: `uploads/prescriptions/${storedName}`,
-    buffer,
-  }).catch(() => {});
+  try {
+    await requireRememberBlob(db, {
+      relativePath: `uploads/prescriptions/${storedName}`,
+      buffer,
+    });
+  } catch (error) {
+    try {
+      fs.unlinkSync(filePath);
+    } catch {
+      /* No prescription metadata points at this uncommitted PDF. */
+    }
+    throw error;
+  }
   const pdfId = existing?.id || crypto.randomUUID();
   await db.query(
     `INSERT INTO prescription_pdfs (

@@ -8,7 +8,7 @@ const patientData = require("../services/patientData");
 const express = require("express");
 const jwt = require("jsonwebtoken");
 const multer = require("multer");
-const { rememberFromFile, resolveStoredDocument } = require("../services/clinicUploadBlobs");
+const { requireRememberFromFile, resolveStoredDocument } = require("../services/clinicUploadBlobs");
 const { accessTokenPayload, updatePasswordHash } = require("../services/sessionRevocation");
 const { linkClinicalRecordsToUser, listTreatmentsForVisit } = require("../services/clinicalPatients");
 const {
@@ -2246,11 +2246,10 @@ function createPatientPortalRouter({
   });
 
   function rememberPatientUpload(file) {
-    if (!file?.path || !file?.filename) return;
-    rememberFromFile(db, {
+    return requireRememberFromFile(db, {
       relativePath: `uploads/patient-portal/${file.filename}`,
       filePath: file.path,
-    }).catch(() => {});
+    });
   }
 
   router.post("/uploads/hmo-authorization", upload.single("file"), async (req, res) => {
@@ -2263,6 +2262,7 @@ function createPatientPortalRouter({
 
     try {
       const documentId = crypto.randomUUID();
+      await rememberPatientUpload(req.file);
       await db.query(
         `INSERT INTO patient_portal_documents (
            id, user_id, document_type, original_name, stored_name, mime_type, byte_size
@@ -2283,7 +2283,6 @@ function createPatientPortalRouter({
         entityType: "document",
         entityId: documentId,
       });
-      rememberPatientUpload(req.file);
       return res.status(201).json({
         document: {
           id: documentId,
@@ -2294,7 +2293,7 @@ function createPatientPortalRouter({
     } catch (error) {
       fs.unlink(req.file.path, () => {});
       console.error("HMO upload error:", error.message);
-      return res.status(500).json({ message: "Unable to save the authorization document." });
+      return res.status(error.status || 500).json({ message: error.status ? error.message : "Unable to save the authorization document." });
     }
   });
 
@@ -2377,6 +2376,7 @@ function createPatientPortalRouter({
     ];
 
     try {
+      await rememberPatientUpload(req.file);
       try {
         await db.query(
           `INSERT INTO patient_portal_documents (
@@ -2402,7 +2402,6 @@ function createPatientPortalRouter({
         entityType: "document",
         entityId: documentId,
       });
-      rememberPatientUpload(req.file);
       try {
         await documentUploadConsent.attachDocumentToConsent(db, {
           patientId: userId,
@@ -2431,7 +2430,7 @@ function createPatientPortalRouter({
     } catch (error) {
       fs.unlink(req.file.path, () => {});
       console.error("Medical document upload error:", error.message);
-      return res.status(500).json({ message: "Unable to save the medical document." });
+      return res.status(error.status || 500).json({ message: error.status ? error.message : "Unable to save the medical document." });
     }
   });
 
@@ -2821,6 +2820,7 @@ function createPatientPortalRouter({
 
     try {
       const documentId = crypto.randomUUID();
+      await rememberPatientUpload(req.file);
       await db.query(
         `INSERT INTO patient_portal_documents (
            id, user_id, document_type, original_name, stored_name, mime_type, byte_size
@@ -2841,7 +2841,6 @@ function createPatientPortalRouter({
         entityType: "document",
         entityId: documentId,
       });
-      rememberPatientUpload(req.file);
       return res.status(201).json({
         document: {
           id: documentId,
@@ -2853,7 +2852,7 @@ function createPatientPortalRouter({
     } catch (error) {
       fs.unlink(req.file.path, () => {});
       console.error("X-ray upload error:", error.message);
-      return res.status(500).json({ message: "Unable to save the x-ray document." });
+      return res.status(error.status || 500).json({ message: error.status ? error.message : "Unable to save the x-ray document." });
     }
   });
 

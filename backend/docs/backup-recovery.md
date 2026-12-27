@@ -15,9 +15,9 @@ A **.dump** PostgreSQL backup is schema and rows only. Keep it for database reco
 
 Older .dsb archives that stored table JSON without packed file bytes remain restorable as **database-only**. They are not file-complete recovery points.
 
-If the API host is missing referenced X-rays or PDFs (common on Render’s ephemeral disk), **Create .dsb** still stores the database and marks coverage **incomplete**. That archive is not a full file recovery. Production restore of an incomplete archive stays blocked. Isolated restore can still drill table data.
+If the API host is missing referenced X-rays or PDFs (common on Render’s ephemeral disk), **Create .dsb** still stores the database and marks coverage **incomplete**. That archive is not a full file recovery. Production and isolated restores both reject an incomplete archive; it remains downloadable for inspection or partial recovery, but the UI disables its restore action.
 
-After this release, successful uploads and generated prescription PDFs are also copied into `clinic_upload_blobs` (Postgres BYTEA, 8 MiB cap). A later `.dsb` can pack those bytes even if the Render disk was wiped. Files that disappeared **before** this table existed cannot be reconstructed. Inner `pg_dump` in a `.dsb` uses the same custom-format archive as **Create PostgreSQL backup** (not a huge plain SQL dump), so it fits in the `.dsb` without hitting Node maxBuffer or a 16 MB gzip cap.
+After this release, successful uploads and generated prescription PDFs are also copied into `clinic_upload_blobs` (Postgres BYTEA, 12 MiB cap, matching the largest accepted upload). Upload endpoints fail with a clear service-unavailable response if those bytes cannot be stored, instead of acknowledging a file that may disappear when the Render instance restarts. A later `.dsb` can pack those bytes even if the Render disk was wiped. Files that disappeared **before** this table existed cannot be reconstructed. Inner `pg_dump` in a `.dsb` uses the same custom-format archive as **Create PostgreSQL backup** (not a huge plain SQL dump), so it fits in the `.dsb` without hitting Node maxBuffer or a 16 MB gzip cap.
 
 Downloading a `.dsb` from Admin saves a **ZIP** (`README.txt`, `MANIFEST.json`, `archive.dsb.gz`). Windows Explorer can open the ZIP. Restore still uses Backup & Recovery; do not open `archive.dsb.gz` in Word or Photos. Older gzip-only `.dsb` files remain restorable.
 
@@ -58,7 +58,7 @@ Listing a PostgreSQL archive is **not** a restore.
 1. Create a .dsb backup after synthetic X-rays and PDFs exist.
 2. Run **Validate archive** (checksum/format only).
 3. Run **isolated restore test**. That restores tables in a rolled-back transaction and opens packed files in a disposable directory. Success is stored on **that archive id and schema version only**.
-4. A newer untested backup is not restore-verified because an older one passed.
+4. An incomplete `.dsb` cannot pass an isolated restore test. A newer untested backup is not restore-verified because an older one passed.
 5. Production restore stays disabled until `BACKUP_ALLOW_PRODUCTION_RESTORE=true` for a supervised window. Type `RESTORE`. A safety backup must succeed first. Then restore the database and unpack uploaded files onto the configured upload directories. Confirm document-to-patient links and that files open.
 
 Packed `.dsb` file members must stay under these upload roots (relative to the restore working directory, or under the isolated drill directory):
