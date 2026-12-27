@@ -291,16 +291,19 @@ export function AdminBackupPage() {
   }
 
   async function previewFile(backupId, file) {
-    const token = localStorage.getItem("amethyst_access_token");
-    const response = await fetch(`/api/admin/backups/${encodeURIComponent(backupId)}/contents/files?file=${encodeURIComponent(file.fileName)}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (!response.ok) {
-      setContentsError("Preview is not available for this file.");
-      return;
+    try {
+      const preview = await api.previewAdminBackupFile(backupId, file.fileName);
+      const objectUrl = URL.createObjectURL(preview.blob);
+      const opened = window.open(objectUrl, "_blank", "noopener");
+      if (!opened) {
+        URL.revokeObjectURL(objectUrl);
+        setContentsError("The browser blocked the preview window. Allow pop-ups, then try again.");
+        return;
+      }
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    } catch (previewError) {
+      setContentsError(previewError.message || "This file is missing or cannot be opened from the archive.");
     }
-    const blob = await response.blob();
-    window.open(URL.createObjectURL(blob), "_blank", "noopener");
   }
 
   async function openContents(backup) {
@@ -811,7 +814,7 @@ export function AdminBackupPage() {
             </>
           ) : null}
           <div className="admin-modal__actions">
-            <button type="button" className="button button--secondary" onClick={() => setContents(null)}>Close</button>
+            <button type="button" className="button button--secondary" onClick={() => { setContents(null); setContentsError(""); }}>Close</button>
           </div>
         </AdminModal>
       ) : null}
