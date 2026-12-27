@@ -219,6 +219,12 @@ function patientPendingApprovalSql(alias) {
     AND LOWER(COALESCE(${alias}.status, 'pending')) IN ('pending', 'unverified')`;
 }
 
+function patientSuspendedUnarchivedSql(alias) {
+  return `LOWER(${alias}.role) = 'patient'
+    AND COALESCE(${alias}.is_archived, FALSE) = FALSE
+    AND LOWER(COALESCE(${alias}.status, '')) = 'suspended'`;
+}
+
 function patientApprovedSql(alias) {
   return `LOWER(${alias}.role) = 'patient'
     AND COALESCE(${alias}.is_archived, FALSE) = FALSE
@@ -882,13 +888,15 @@ function createAdminPortalRouter({
         [key]: accounts,
       };
       if (role === "patient") {
-        const [pendingCount, approvedCount] = await Promise.all([
+        const [pendingCount, approvedCount, suspendedCount] = await Promise.all([
           db.query(`SELECT COUNT(*) AS count FROM users WHERE ${patientPendingApprovalSql("users")}`),
           db.query(`SELECT COUNT(*) AS count FROM users WHERE ${patientApprovedSql("users")}`),
+          db.query(`SELECT COUNT(*) AS count FROM users WHERE ${patientSuspendedUnarchivedSql("users")}`),
         ]);
         payload.tabCounts = {
           pending: count(pendingCount.rows[0]),
           approved: count(approvedCount.rows[0]),
+          suspended: count(suspendedCount.rows[0]),
         };
       }
       return payload;

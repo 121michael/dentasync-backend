@@ -18,11 +18,13 @@ const TABS = [
 const PATIENT_ACCOUNT_TABS = [
   { id: "pending", label: "Pending Approval" },
   { id: "approved", label: "Approved" },
+  { id: "suspended", label: "Suspended" },
 ];
 
 function patientAccountFilter(searchParams) {
   const filter = String(searchParams.get("filter") || "").toLowerCase();
   if (filter === "approved" || filter === "active") return "approved";
+  if (filter === "suspended") return "suspended";
   return "pending";
 }
 
@@ -298,7 +300,7 @@ export function AdminManageUsersPage() {
   }, [data, tab, searchParams]);
 
   const patientFilter = tab === "patient" ? patientAccountFilter(searchParams) : "";
-  const tabCounts = data?.tabCounts || { pending: 0, approved: 0 };
+  const tabCounts = data?.tabCounts || { pending: 0, approved: 0, suspended: 0 };
   const currentPage = listPage(searchParams);
   const pageCount = Math.max(1, Math.ceil(Number(data?.total || 0) / Number(data?.limit || 50)));
 
@@ -316,7 +318,7 @@ export function AdminManageUsersPage() {
         next.set("tab", "patient");
         next.set("filter", "approved");
         setSearchParams(next, { replace: true });
-      } else if (filter !== "pending" && filter !== "approved") {
+      } else if (filter !== "pending" && filter !== "approved" && filter !== "suspended") {
         const next = new URLSearchParams(searchParams);
         next.set("tab", "patient");
         next.set("filter", "pending");
@@ -380,7 +382,7 @@ export function AdminManageUsersPage() {
     next.delete("page");
     if (nextTab === "patient") {
       next.set("filter", "pending");
-    } else if (next.get("filter") === "pending" || next.get("filter") === "approved") {
+    } else if (next.get("filter") === "pending" || next.get("filter") === "approved" || next.get("filter") === "suspended") {
       next.delete("filter");
     }
     setSearchParams(next, { replace: true });
@@ -1008,7 +1010,13 @@ export function AdminManageUsersPage() {
         {approvedUser ? (
           <button
             className="button button--secondary button--compact"
-            onClick={() => runLifecycle(user, "suspend", `Suspend ${user.fullName}?`)}
+            onClick={() =>
+              runLifecycle(
+                user,
+                "suspend",
+                `Suspend ${user.fullName}? The account will stay Suspended and be moved to Archived Records. Patient profile, appointments, dental records, documents, billing, and payment history are kept.`
+              )
+            }
           >
             Suspend
           </button>
@@ -1069,7 +1077,13 @@ export function AdminManageUsersPage() {
               onClick={() => selectPatientFilter(item.id)}
             >
               {item.label}
-              <span className="admin-tab__count">{item.id === "pending" ? tabCounts.pending : tabCounts.approved}</span>
+              <span className="admin-tab__count">
+                {item.id === "pending"
+                  ? tabCounts.pending
+                  : item.id === "approved"
+                    ? tabCounts.approved
+                    : tabCounts.suspended}
+              </span>
             </button>
           ))}
         </div>
@@ -1083,13 +1097,15 @@ export function AdminManageUsersPage() {
             <p>
               {tab === "patient" && patientFilter === "pending"
                 ? "Patients awaiting Admin approval. OTP or email verification is not Admin approval. Approve accounts here so they can sign in and book."
-                : tab === "patient"
-                  ? "Approved, active patient accounts. Search and filters apply to this list only."
-                  : searchParams.get("filter") === "pending"
-                    ? "Pending accounts in this category. Switch tabs to review staff or dentist approvals."
-                    : searchParams.get("filter") === "active"
-                      ? "Verified operational accounts in this category."
-                      : "Admin can create dentist and staff accounts only. Active accounts can be edited or archived."}
+                : tab === "patient" && patientFilter === "suspended"
+                  ? "Existing suspended patient accounts that are not yet in Archived Records. Archive each one individually. New suspensions go to Archived Records automatically."
+                  : tab === "patient"
+                    ? "Approved, active patient accounts. Search and filters apply to this list only."
+                    : searchParams.get("filter") === "pending"
+                      ? "Pending accounts in this category. Switch tabs to review staff or dentist approvals."
+                      : searchParams.get("filter") === "active"
+                        ? "Verified operational accounts in this category."
+                        : "Admin can create dentist and staff accounts only. Active accounts can be edited or archived."}
             </p>
           </div>
           {tab !== "patient" ? (
@@ -1289,7 +1305,9 @@ export function AdminManageUsersPage() {
                   ? "No matching patients in this list"
                   : patientFilter === "pending"
                     ? "No patients awaiting approval"
-                    : "No approved patient accounts"
+                    : patientFilter === "suspended"
+                      ? "No unarchived suspended patients"
+                      : "No approved patient accounts"
                 : "No accounts found"
             }
             detail={
@@ -1298,7 +1316,9 @@ export function AdminManageUsersPage() {
                   ? "Try a different name, email, or Patient ID in this tab."
                   : patientFilter === "pending"
                     ? "New registrations appear here until an administrator approves them."
-                    : "Approved, active patient accounts appear here."
+                    : patientFilter === "suspended"
+                      ? "Suspended accounts that are not archived appear here so they can be archived one by one."
+                      : "Approved, active patient accounts appear here."
                 : "Provision a dentist or staff profile to get started."
             }
           />

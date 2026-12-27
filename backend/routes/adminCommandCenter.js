@@ -585,10 +585,14 @@ function attachAdminCommandCenterRoutes(router, { db, passwordResetService = nul
           targetId: accountId,
           targetLabel: target.email,
           result: "success",
-          detail: "Archived account restored to its active category without duplicating records.",
+          detail: "Archived account restored without changing its status and without duplicating records.",
         });
+        const restoredStatus = String(restored.rows[0]?.status || "").toLowerCase();
         return res.json({
-          message: "Account restored successfully.",
+          message:
+            restoredStatus === "suspended"
+              ? "Account restored to Manage Users. It remains suspended and was not reactivated."
+              : "Account restored successfully.",
           account: mapAccount(restored.rows[0]),
         });
       }
@@ -650,11 +654,25 @@ function attachAdminCommandCenterRoutes(router, { db, passwordResetService = nul
         params = [accountId];
         message = "Patient account rejected successfully.";
       } else if (action === "suspend") {
-        sql = `UPDATE users SET status = 'Suspended', status_changed_at = CURRENT_TIMESTAMP
-               WHERE id::text = $1
-               RETURNING id, first_name, last_name, email, phone, role, status, is_verified, created_at, archived_at, archived_by, status_changed_at`;
-        params = [accountId];
-        message = "Account suspended successfully.";
+        const isPatient = String(target.role || "").toLowerCase() === "patient";
+        if (isPatient) {
+          sql = `UPDATE users
+                 SET status = 'Suspended',
+                     status_changed_at = CURRENT_TIMESTAMP,
+                     is_archived = TRUE,
+                     archived_at = CURRENT_TIMESTAMP,
+                     archived_by = $2
+                 WHERE id::text = $1
+                 RETURNING id, first_name, last_name, email, phone, role, status, is_verified, created_at, archived_at, archived_by, status_changed_at`;
+          params = [accountId, String(req.admin.id)];
+          message = "Account suspended and moved to Archived Records.";
+        } else {
+          sql = `UPDATE users SET status = 'Suspended', status_changed_at = CURRENT_TIMESTAMP
+                 WHERE id::text = $1
+                 RETURNING id, first_name, last_name, email, phone, role, status, is_verified, created_at, archived_at, archived_by, status_changed_at`;
+          params = [accountId];
+          message = "Account suspended successfully.";
+        }
       } else if (action === "activate") {
         sql = `UPDATE users SET status = 'Active', is_verified = TRUE, status_changed_at = CURRENT_TIMESTAMP
                WHERE id::text = $1
@@ -691,12 +709,23 @@ function attachAdminCommandCenterRoutes(router, { db, passwordResetService = nul
             }
           : null,
         action === "suspend"
-          ? {
-              sql: `UPDATE users SET status = 'Suspended'
-                    WHERE id::text = $1
-                    RETURNING id, first_name, last_name, email, phone, role, status, is_verified, created_at, archived_at, archived_by`,
-              params: [accountId],
-            }
+          ? String(target.role || "").toLowerCase() === "patient"
+            ? {
+                sql: `UPDATE users
+                      SET status = 'Suspended',
+                          is_archived = TRUE,
+                          archived_at = CURRENT_TIMESTAMP,
+                          archived_by = $2
+                      WHERE id::text = $1
+                      RETURNING id, first_name, last_name, email, phone, role, status, is_verified, created_at, archived_at, archived_by`,
+                params: [accountId, String(req.admin.id)],
+              }
+            : {
+                sql: `UPDATE users SET status = 'Suspended'
+                      WHERE id::text = $1
+                      RETURNING id, first_name, last_name, email, phone, role, status, is_verified, created_at, archived_at, archived_by`,
+                params: [accountId],
+              }
           : null,
         action === "activate"
           ? {

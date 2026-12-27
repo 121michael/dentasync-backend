@@ -80,11 +80,14 @@ export function AdminArchivedPage() {
       : isDentist
         ? "active Dentists category in Manage User"
         : "active Clinic Staff category in Manage User";
+    const staysSuspended = String(user.originalStatus || user.status || "").toLowerCase() === "suspended";
     const ok = await confirm({
       title,
-      message: `Are you sure you want to restore this ${
-        isPatient ? "patient" : isDentist ? "dentist" : "clinic staff"
-      } account? The account will be moved back to the ${destination}.`,
+      message: staysSuspended
+        ? `Restore ${name}? The account will return to Manage Users under Suspended and will not be reactivated.`
+        : `Are you sure you want to restore this ${
+            isPatient ? "patient" : isDentist ? "dentist" : "clinic staff"
+          } account? The account will be moved back to the ${destination}.`,
       confirmLabel: "Restore Account",
       tone: "primary",
     });
@@ -145,8 +148,8 @@ export function AdminArchivedPage() {
             <span className="eyebrow">Archive Records</span>
             <h2>{heading}</h2>
             <p>
-              Restore an archived account to make it active again, or permanently delete it. Permanent delete
-              cannot be undone.
+              Restore moves the account back to Manage Users. A suspended account stays suspended and is not
+              reactivated. Permanent delete cannot be undone.
             </p>
           </div>
         </div>
