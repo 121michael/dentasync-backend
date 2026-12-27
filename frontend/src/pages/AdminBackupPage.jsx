@@ -23,6 +23,30 @@ function bytesLabel(value) {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function fileCoverageLabel(contents) {
+  if (contents?.format === ".dump") return "Database only";
+  const files = Array.isArray(contents?.files) ? contents.files : [];
+  if (!files.length || files.some((file) => file.reason === "reference_inventory_unavailable")) return "Unknown";
+  const included = files.filter((file) => file.status === "included").length;
+  return `${Math.round((included / files.length) * 100)}% of manifest entries`;
+}
+
+function missingFileReason(reason) {
+  const labels = {
+    missing_referenced_file: "Original file not found",
+    unreadable_referenced_file: "Referenced file could not be read",
+    unreadable_file: "File could not be read",
+    size_mismatch: "File size differs from the record",
+    checksum_mismatch: "File checksum does not match",
+    file_changed_during_backup: "File changed during backup",
+    invalid_stored_name: "Stored file name could not be resolved",
+    ambiguous_stored_file: "Multiple possible files found",
+    conflicting_file_contents: "Conflicting files share the same location",
+    reference_inventory_unavailable: "Document references could not be checked",
+  };
+  return labels[reason] || (reason ? String(reason).replaceAll("_", " ") : "Reason unknown");
+}
+
 function statusTone(status) {
   if (status === "success" || status === "completed") return "Successful";
   if (status === "failed") return "Failed";
@@ -775,10 +799,24 @@ export function AdminBackupPage() {
                 <div><dt>Records</dt><dd>{contents.recordCount ?? "unknown"}</dd></div>
                 <div><dt>Included files</dt><dd>{contents.includedFileCount ?? 0}</dd></div>
                 <div><dt>Missing files</dt><dd>{contents.missingFileCount ?? 0}</dd></div>
+                <div><dt>Manifest coverage</dt><dd>{fileCoverageLabel(contents)}</dd></div>
                 <div><dt>Verification</dt><dd>{contents.verificationStatus || "unverified"}</dd></div>
                 <div><dt>Restore test</dt><dd>{contents.restoreTestStatus || "not_run"}</dd></div>
               </dl>
               {contents.limitation ? <p className="muted">{contents.limitation}</p> : null}
+              {(contents.files || []).some((file) => file.status === "missing") ? (
+                <details className="backup-contents__category">
+                  <summary>Missing files and reasons</summary>
+                  <ul>
+                    {contents.files.filter((file) => file.status === "missing").map((file, index) => (
+                      <li key={`${file.fileName}-${index}`}>
+                        {file.fileName} · {missingFileReason(file.reason)}
+                        {file.referenceTable ? ` · ${file.referenceTable}${file.referenceId ? ` #${file.referenceId}` : ""}` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
               {(contents.categories || []).map((category) => (
                 <details key={category.id} className="backup-contents__category">
                   <summary>{category.label} · {category.countStatus === "unknown" ? "count unknown" : `${category.recordCount} records`}</summary>

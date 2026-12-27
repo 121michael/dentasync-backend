@@ -311,6 +311,8 @@ function safeFileEntry(file = {}) {
     byteSize: Number(file.byteSize || file.size || 0) || null,
     status: file.reason || file.included === false ? "missing" : "included",
     reason: file.reason || null,
+    referenceTable: file.table || null,
+    referenceId: file.recordId == null ? null : String(file.recordId),
     previewAvailable: Boolean(file.contentBase64 || file.previewAvailable),
   };
 }
