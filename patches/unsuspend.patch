@@ -1,0 +1,392 @@
+diff --git a/backend/routes/adminCommandCenter.js b/backend/routes/adminCommandCenter.js
+index 890287f..50a41d5 100644
+--- a/backend/routes/adminCommandCenter.js
++++ b/backend/routes/adminCommandCenter.js
+@@ -512,6 +512,7 @@ function attachAdminCommandCenterRoutes(router, { db, passwordResetService = nul
+       "approve",
+       "reject",
+       "suspend",
++      "unsuspend",
+       "activate",
+       "archive",
+       "restore",
+@@ -522,7 +523,7 @@ function attachAdminCommandCenterRoutes(router, { db, passwordResetService = nul
+     }
+     if (!allowed.has(action)) {
+       return res.status(400).json({
+-        message: "Lifecycle action must be verify, approve, reject, suspend, activate, archive, or restore.",
++        message: "Lifecycle action must be verify, approve, reject, suspend, unsuspend, activate, archive, or restore.",
+       });
+     }
+     if (String(req.admin.id) === String(accountId) && ["suspend", "archive", "reject"].includes(action)) {
+@@ -557,43 +558,139 @@ function attachAdminCommandCenterRoutes(router, { db, passwordResetService = nul
+           transactionOpen = false;
+           return res.status(409).json({ message: "Account is not archived." });
+         }
+-        const restored = await clientQueryWithColumnFallback(client, [
++        const restoreSuspendedPatient =
++          String(target.role || "").toLowerCase() === "patient" &&
++          String(target.status || "").toLowerCase() === "suspended";
++        const restored = await clientQueryWithColumnFallback(
++          client,
++          restoreSuspendedPatient
++            ? [
++                {
++                  sql: `UPDATE users
++                        SET is_archived = FALSE,
++                            archived_at = NULL,
++                            archived_by = NULL,
++                            status = 'Active',
++                            is_verified = TRUE,
++                            status_changed_at = CURRENT_TIMESTAMP
++                        WHERE id::text = $1
++                        RETURNING id, first_name, last_name, email, phone, role, status, is_verified, created_at, archived_at, archived_by, patient_id, patient_category, status_changed_at`,
++                  params: [accountId],
++                },
++                {
++                  sql: `UPDATE users
++                        SET is_archived = FALSE,
++                            archived_at = NULL,
++                            archived_by = NULL,
++                            status = 'Active',
++                            is_verified = TRUE
++                        WHERE id::text = $1
++                        RETURNING id, first_name, last_name, email, phone, role, status, is_verified, created_at, archived_at, archived_by, patient_id, patient_category`,
++                  params: [accountId],
++                },
++              ]
++            : [
++                {
++                  sql: `UPDATE users
++                        SET is_archived = FALSE,
++                            archived_at = NULL,
++                            archived_by = NULL
++                        WHERE id::text = $1
++                        RETURNING id, first_name, last_name, email, phone, role, status, is_verified, created_at, archived_at, archived_by, patient_id, patient_category`,
++                  params: [accountId],
++                },
++                {
++                  sql: `UPDATE users
++                        SET is_archived = FALSE,
++                            archived_at = NULL,
++                            archived_by = NULL
++                        WHERE id::text = $1
++                        RETURNING id, first_name, last_name, email, phone, role, status, is_verified, created_at, archived_at, archived_by`,
++                  params: [accountId],
++                },
++              ]
++        );
++        await client.query("COMMIT");
++        transactionOpen = false;
++        await audit(db, req, {
++          action: restoreSuspendedPatient ? "restore_suspended_account" : "restore_account",
++          targetType: "account",
++          targetId: accountId,
++          targetLabel: target.email,
++          result: "success",
++          detail: restoreSuspendedPatient
++            ? "Suspended patient restored, approved, and removed from Archived Records without duplicating records."
++            : "Archived account restored without changing its status and without duplicating records.",
++        });
++        if (restoreSuspendedPatient) {
++          try {
++            await linkClinicalRecordsToUser(db, restored.rows[0]);
++          } catch (linkError) {
++            console.warn("Unable to link clinical records after restoring a suspended patient:", linkError.message);
++          }
++        }
++        return res.json({
++          message: restoreSuspendedPatient
++            ? "Account restored and approved. It is now in Manage Users → Patients → Approved."
++            : "Account restored successfully.",
++          account: mapAccount(restored.rows[0]),
++        });
++      }
++
++      if (action === "unsuspend") {
++        if (String(target.role || "").toLowerCase() !== "patient") {
++          await client.query("ROLLBACK");
++          transactionOpen = false;
++          return res.status(403).json({ message: "Only patient accounts can be unsuspended here." });
++        }
++        if (String(target.status || "").toLowerCase() !== "suspended") {
++          await client.query("ROLLBACK");
++          transactionOpen = false;
++          return res.status(409).json({ message: "Account is not suspended." });
++        }
++        const unsuspended = await clientQueryWithColumnFallback(client, [
+           {
+             sql: `UPDATE users
+-                  SET is_archived = FALSE,
++                  SET status = 'Active',
++                      is_verified = TRUE,
++                      is_archived = FALSE,
+                       archived_at = NULL,
+-                      archived_by = NULL
++                      archived_by = NULL,
++                      status_changed_at = CURRENT_TIMESTAMP
+                   WHERE id::text = $1
+-                  RETURNING id, first_name, last_name, email, phone, role, status, is_verified, created_at, archived_at, archived_by, patient_id, patient_category`,
++                  RETURNING id, first_name, last_name, email, phone, role, status, is_verified, created_at, archived_at, archived_by, patient_id, patient_category, status_changed_at`,
+             params: [accountId],
+           },
+           {
+             sql: `UPDATE users
+-                  SET is_archived = FALSE,
++                  SET status = 'Active',
++                      is_verified = TRUE,
++                      is_archived = FALSE,
+                       archived_at = NULL,
+                       archived_by = NULL
+                   WHERE id::text = $1
+-                  RETURNING id, first_name, last_name, email, phone, role, status, is_verified, created_at, archived_at, archived_by`,
++                  RETURNING id, first_name, last_name, email, phone, role, status, is_verified, created_at, archived_at, archived_by, patient_id, patient_category`,
+             params: [accountId],
+           },
+         ]);
+         await client.query("COMMIT");
+         transactionOpen = false;
+         await audit(db, req, {
+-          action: "restore_account",
++          action: "unsuspend_account",
+           targetType: "account",
+           targetId: accountId,
+           targetLabel: target.email,
+           result: "success",
+-          detail: "Archived account restored without changing its status and without duplicating records.",
++          detail: "Suspended patient approved and removed from Archived Records without duplicating records.",
+         });
+-        const restoredStatus = String(restored.rows[0]?.status || "").toLowerCase();
++        try {
++          await linkClinicalRecordsToUser(db, unsuspended.rows[0]);
++        } catch (linkError) {
++          console.warn("Unable to link clinical records after unsuspend:", linkError.message);
++        }
+         return res.json({
+-          message:
+-            restoredStatus === "suspended"
+-              ? "Account restored to Manage Users. It remains suspended and was not reactivated."
+-              : "Account restored successfully.",
+-          account: mapAccount(restored.rows[0]),
++          message: "Account unsuspended and approved. It is now in Manage Users → Patients → Approved.",
++          account: mapAccount(unsuspended.rows[0]),
+         });
+       }
+ 
+@@ -1046,11 +1143,14 @@ function attachAdminCommandCenterRoutes(router, { db, passwordResetService = nul
+     const { page, limit, offset } = parsePagination(req.query);
+     const clauses = ["COALESCE(account.is_archived, FALSE) = TRUE"];
+ 
+-    if (roleFilter && ["staff", "dentist", "patient"].includes(roleFilter)) {
++    if (roleFilter === "suspended") {
++      clauses.push("LOWER(account.role) = 'patient'");
++      clauses.push("LOWER(COALESCE(account.status, '')) = 'suspended'");
++    } else if (roleFilter && ["staff", "dentist", "patient"].includes(roleFilter)) {
+       clauses.push(`LOWER(account.role) = '${roleFilter}'`);
+     } else if (roleFilter) {
+       return res.status(400).json({
+-        message: "Archive Records role must be staff, dentist, or patient.",
++        message: "Archive Records role must be staff, dentist, patient, or suspended.",
+       });
+     }
+ 
+@@ -1095,7 +1195,8 @@ function attachAdminCommandCenterRoutes(router, { db, passwordResetService = nul
+            account.created_at,
+            account.archived_at,
+            account.archived_by,
+-           account.is_archived${patientColumns},
++           account.is_archived,
++           account.status_changed_at${patientColumns},
+            CONCAT_WS(' ', account.first_name, account.last_name) AS full_name,
+            CONCAT_WS(' ', archiver.first_name, archiver.last_name) AS archived_by_name
+          FROM users AS account
+@@ -1115,6 +1216,7 @@ function attachAdminCommandCenterRoutes(router, { db, passwordResetService = nul
+           recordType: (row.role || "user").toLowerCase(),
+           archivedByName: row.archived_by_name || row.archived_by || "Administrator",
+           originalStatus: (row.status || "active").toLowerCase(),
++          suspensionDate: row.status_changed_at || row.archived_at || null,
+           isArchived: true,
+         })),
+       };
+diff --git a/frontend/src/pages/AdminArchivedPage.jsx b/frontend/src/pages/AdminArchivedPage.jsx
+index c3dd5a4..6ac2456 100644
+--- a/frontend/src/pages/AdminArchivedPage.jsx
++++ b/frontend/src/pages/AdminArchivedPage.jsx
+@@ -11,6 +11,7 @@ const ARCHIVE_ROLES = [
+   { id: "staff", label: "Clinic Staff" },
+   { id: "dentist", label: "Dentists" },
+   { id: "patient", label: "Patients" },
++  { id: "suspended", label: "Suspended" },
+ ];
+ 
+ function categoryLabel(value) {
+@@ -65,6 +66,29 @@ export function AdminArchivedPage() {
+     setSearchParams(next, { replace: true });
+   }
+ 
++  async function unsuspendUser(user) {
++    if (actionBusyId) return;
++    const name = user.fullName || user.email;
++    const ok = await confirm({
++      title: "Unsuspend Account",
++      message: `Unsuspend ${name}? The account will be approved, removed from Archived Records, and returned to Manage Users → Patients → Approved. Patient records are kept.`,
++      confirmLabel: "Unsuspend Account",
++      tone: "primary",
++    });
++    if (!ok) return;
++    setActionBusyId(`${user.id}:unsuspend`);
++    try {
++      const response = await api.updateAdminAccountLifecycle(user.id, "unsuspend");
++      pushToast(response.message || `${name} was unsuspended and approved.`);
++      if (detail?.id === user.id) setDetail(null);
++      await load();
++    } catch (unsuspendError) {
++      pushToast(unsuspendError.message || "Unable to unsuspend this account.", "error");
++    } finally {
++      setActionBusyId("");
++    }
++  }
++
+   async function restoreUser(user) {
+     if (actionBusyId) return;
+     const name = user.fullName || user.email;
+@@ -82,13 +106,13 @@ export function AdminArchivedPage() {
+         : "active Clinic Staff category in Manage User";
+     const staysSuspended = String(user.originalStatus || user.status || "").toLowerCase() === "suspended";
+     const ok = await confirm({
+-      title,
++      title: staysSuspended ? "Restore and approve" : title,
+       message: staysSuspended
+-        ? `Restore ${name}? The account will return to Manage Users under Suspended and will not be reactivated.`
++        ? `Restore ${name}? The account will be approved, removed from Archived Records, and returned to Manage Users → Patients → Approved.`
+         : `Are you sure you want to restore this ${
+             isPatient ? "patient" : isDentist ? "dentist" : "clinic staff"
+           } account? The account will be moved back to the ${destination}.`,
+-      confirmLabel: "Restore Account",
++      confirmLabel: staysSuspended ? "Restore and approve" : "Restore Account",
+       tone: "primary",
+     });
+     if (!ok) return;
+@@ -137,7 +161,9 @@ export function AdminArchivedPage() {
+       ? "Archived Clinic Staff"
+       : archiveRole === "dentist"
+         ? "Archived Dentists"
+-        : "Archived Patients";
++        : archiveRole === "suspended"
++          ? "Suspended Patients"
++          : "Archived Patients";
+   const records = data.records || [];
+ 
+   return (
+@@ -148,8 +174,9 @@ export function AdminArchivedPage() {
+             <span className="eyebrow">Archive Records</span>
+             <h2>{heading}</h2>
+             <p>
+-              Restore moves the account back to Manage Users. A suspended account stays suspended and is not
+-              reactivated. Permanent delete cannot be undone.
++              {archiveRole === "suspended"
++                ? "Suspended patient accounts are listed here. Unsuspend approves the account and returns it to Manage Users → Patients → Approved. Restore does the same for a suspended patient."
++                : "Restore moves the account back to Manage Users. Restoring a suspended patient also approves it. Permanent delete cannot be undone."}
+             </p>
+           </div>
+         </div>
+@@ -181,9 +208,11 @@ export function AdminArchivedPage() {
+               value={search}
+               onChange={(event) => setSearch(event.target.value)}
+               placeholder={
+-                archiveRole === "patient"
+-                  ? "Search archived patients by name, email, or Patient ID"
+-                  : `Search archived ${archiveRole} accounts`
++                archiveRole === "suspended"
++                  ? "Search suspended patients by name, email, or Patient ID"
++                  : archiveRole === "patient"
++                    ? "Search archived patients by name, email, or Patient ID"
++                    : `Search archived ${archiveRole} accounts`
+               }
+             />
+           </label>
+@@ -195,33 +224,48 @@ export function AdminArchivedPage() {
+             <table className="admin-table">
+               <thead>
+                 <tr>
+-                  {archiveRole === "patient" ? <th>Patient ID</th> : null}
++                  {archiveRole === "patient" || archiveRole === "suspended" ? <th>Patient ID</th> : null}
+                   <th>Name</th>
+-                  {archiveRole === "patient" ? <th>Category</th> : <th>Email</th>}
+-                  <th>Original Status</th>
+-                  <th>Archived Date</th>
++                  {archiveRole === "suspended" ? <th>Email</th> : archiveRole === "patient" ? <th>Category</th> : <th>Email</th>}
++                  {archiveRole === "suspended" ? <th>Suspension date</th> : <th>Original Status</th>}
++                  {archiveRole === "suspended" ? null : <th>Archived Date</th>}
+                   <th>Actions</th>
+                 </tr>
+               </thead>
+               <tbody>
+                 {records.map((user) => (
+                   <tr key={user.id}>
+-                    {archiveRole === "patient" ? (
++                    {archiveRole === "patient" || archiveRole === "suspended" ? (
+                       <td><code>{user.patientId || user.id}</code></td>
+                     ) : null}
+                     <td><strong>{user.fullName}</strong></td>
+-                    {archiveRole === "patient" ? (
++                    {archiveRole === "suspended" ? (
++                      <td>{user.email || "—"}</td>
++                    ) : archiveRole === "patient" ? (
+                       <td>{categoryLabel(user.patientCategory)}</td>
+                     ) : (
+                       <td>{user.email}</td>
+                     )}
+-                    <td><AdminStatusBadge status={user.originalStatus || user.status} /></td>
+-                    <td>{formatAdminDate(user.archivedAt)}</td>
++                    {archiveRole === "suspended" ? (
++                      <td>{formatAdminDate(user.suspensionDate || user.archivedAt)}</td>
++                    ) : (
++                      <td><AdminStatusBadge status={user.originalStatus || user.status} /></td>
++                    )}
++                    {archiveRole === "suspended" ? null : <td>{formatAdminDate(user.archivedAt)}</td>}
+                     <td>
+                       <div className="admin-row-actions">
+                         <button className="button button--secondary button--compact" onClick={() => setDetail(user)}>
+                           <Eye size={14} /> View
+                         </button>
++                        {archiveRole === "suspended" ? (
++                          <button
++                            className="button button--primary button--compact"
++                            disabled={Boolean(actionBusyId)}
++                            onClick={() => unsuspendUser(user)}
++                          >
++                            Unsuspend Account
++                          </button>
++                        ) : null}
+                         <button
+                           className="button button--primary button--compact"
+                           disabled={Boolean(actionBusyId)}
+@@ -246,11 +290,13 @@ export function AdminArchivedPage() {
+         ) : (
+           <EmptyState
+             title={
+-              archiveRole === "patient"
+-                ? "No archived patients"
+-                : archiveRole === "dentist"
+-                  ? "No archived dentists"
+-                  : "No archived clinic staff"
++              archiveRole === "suspended"
++                ? "No suspended patients"
++                : archiveRole === "patient"
++                  ? "No archived patients"
++                  : archiveRole === "dentist"
++                    ? "No archived dentists"
++                    : "No archived clinic staff"
+             }
+             detail="Archived accounts in this category will appear here."
+           />
+@@ -270,7 +316,7 @@ export function AdminArchivedPage() {
+               <p><small>Category</small><strong>{categoryLabel(detail.patientCategory)}</strong></p>
+             ) : null}
+             <p><small>Original status</small><strong className="capitalize">{detail.originalStatus || detail.status}</strong></p>
+-            <p><small>Archived date</small><strong>{formatAdminDate(detail.archivedAt)}</strong></p>
++            <p><small>Suspension date</small><strong>{formatAdminDate(detail.suspensionDate || detail.archivedAt)}</strong></p>
+           </div>
+         </AdminModal>
+       ) : null}
