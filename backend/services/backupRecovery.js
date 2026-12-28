@@ -305,12 +305,15 @@ function extractArchiveFile(row, fileName) {
 }
 
 function safeFileEntry(file = {}) {
+  const hasBytes = Boolean(file.contentBase64 || file.sha256);
+  const missing = Boolean(file.reason) || file.included === false || !hasBytes;
   return {
     fileName: file.relativePath || file.storedName || file.fileName || "unknown",
     fileType: fileKind(file.relativePath || file.storedName || file.fileName || ""),
     byteSize: Number(file.byteSize || file.size || 0) || null,
-    status: file.reason || file.included === false ? "missing" : "included",
-    reason: file.reason || null,
+    status: missing ? "missing" : "included",
+    reason: file.reason || (missing ? "bytes_not_in_archive" : null),
+    recordId: file.recordId || null,
     previewAvailable: Boolean(file.contentBase64 || file.previewAvailable),
   };
 }
@@ -384,6 +387,19 @@ function buildBackupContents(row = {}) {
       : Number(row.row_count || 0) || null,
     includedFileCount: includedFiles.length,
     missingFileCount: missingFiles.length,
+    referencedFileCount: files.length,
+    coveragePercent: files.length
+      ? Math.round((includedFiles.length / files.length) * 100)
+      : null,
+    coverageStatus: missingFiles.length ? "incomplete" : files.length ? "complete" : "unknown",
+    missingFiles: missingFiles.map((file) => ({
+      recordId: file.recordId || null,
+      fileName: file.fileName,
+      fileType: file.fileType,
+      status: "missing",
+      reason: file.reason || "missing_referenced_file",
+      locationResolved: false,
+    })),
     verificationStatus: row.verified_at ? "archive_checksum" : row.status === "success" ? "checksum_only" : "unverified",
     restoreTestStatus: row.recovery_stage === STAGE_RESTORED ? "passed" : "not_run",
     countsSource: countsVerified ? (dumpManifest.rowCounts ? "dump_manifest" : "archive_payload") : "unavailable",

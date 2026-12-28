@@ -5,7 +5,7 @@ const path = require("path");
 const multer = require("multer");
 const medicalDocuments = require("../services/medicalDocuments");
 const clinicalDocuments = require("../services/clinicalDocuments");
-const { rememberFromFile, resolveStoredDocument } = require("../services/clinicUploadBlobs");
+const { persistUpload, resolveStoredDocument } = require("../services/clinicUploadBlobs");
 const { writeAdminAudit } = require("../services/adminAudit");
 
 function attachClinicalDocumentRoutes(router, {
@@ -90,10 +90,10 @@ function attachClinicalDocumentRoutes(router, {
         uploadedByRole: opened.actor.role,
         uploadedBy: String(opened.actor.id),
       });
-      rememberFromFile(db, {
+      await persistUpload(db, {
         relativePath: `uploads/patient-portal/${file.filename}`,
         filePath: file.path,
-      }).catch(() => {});
+      });
       writeAdminAudit(db, {
         actorId: String(opened.actor.id),
         actorName: opened.actor.name,
@@ -380,7 +380,7 @@ function attachClinicalDocumentRoutes(router, {
           [file.filename, originalName, file.mimetype, file.size, req.params.documentId, ownerValue]
         );
       });
-      await rememberFromFile(db, {
+      await persistUpload(db, {
         relativePath: `uploads/patient-portal/${file.filename}`,
         filePath: file.path,
       }).catch(() => {});

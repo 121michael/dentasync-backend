@@ -8,7 +8,7 @@ const clinicalPatients = require("../services/clinicalPatients");
 const patientData = require("../services/patientData");
 const recordAccess = require("../services/recordAccess");
 const medicalDocuments = require("../services/medicalDocuments");
-const { rememberFromFile, resolveStoredDocument } = require("../services/clinicUploadBlobs");
+const { persistUpload, resolveStoredDocument } = require("../services/clinicUploadBlobs");
 const { writeAdminAudit } = require("../services/adminAudit");
 const { isReviewableQueueStatus } = require("../services/queueStatuses");
 const { finalizeNeedsReviewVisit } = require("../services/queueDayClosure");
@@ -622,7 +622,7 @@ function attachStaffClinicalMutations(router, { db, requireStaffEligibleRecord, 
             ]
           );
         }
-        rememberFromFile(db, {
+        await persistUpload(db, {
           relativePath: `uploads/patient-portal/${req.file.filename}`,
           filePath: req.file.path,
         }).catch(() => {});

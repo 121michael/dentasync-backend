@@ -4,7 +4,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
-const MAX_BLOB_BYTES = 8 * 1024 * 1024;
+const MAX_BLOB_BYTES = 12 * 1024 * 1024;
 
 function posixRelative(relativePath) {
   return String(relativePath || "")
@@ -45,6 +45,17 @@ async function rememberBlob(db, { relativePath, buffer }) {
     if (error?.code === "42P01" || error?.code === "42703") return false;
     throw error;
   }
+}
+
+async function persistUpload(db, { relativePath, filePath }) {
+  const stored = await rememberFromFile(db, { relativePath, filePath });
+  if (stored) return true;
+  const error = new Error(
+    "The file could not be stored durably. The upload was not saved. Apply the clinic upload storage migration if it is missing, then try again."
+  );
+  error.status = 503;
+  error.code = "DURABLE_STORE_FAILED";
+  throw error;
 }
 
 async function rememberFromFile(db, { relativePath, filePath }) {
@@ -144,6 +155,7 @@ module.exports = {
   MAX_BLOB_BYTES,
   rememberBlob,
   rememberFromFile,
+  persistUpload,
   readBlob,
   readBlobForStoredName,
   resolveStoredDocument,

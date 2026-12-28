@@ -8,7 +8,7 @@ const patientData = require("../services/patientData");
 const express = require("express");
 const jwt = require("jsonwebtoken");
 const multer = require("multer");
-const { rememberFromFile, resolveStoredDocument } = require("../services/clinicUploadBlobs");
+const { persistUpload, resolveStoredDocument } = require("../services/clinicUploadBlobs");
 const { accessTokenPayload, updatePasswordHash } = require("../services/sessionRevocation");
 const { linkClinicalRecordsToUser, listTreatmentsForVisit } = require("../services/clinicalPatients");
 const {
@@ -2245,12 +2245,12 @@ function createPatientPortalRouter({
     }
   });
 
-  function rememberPatientUpload(file) {
+  async function rememberPatientUpload(file) {
     if (!file?.path || !file?.filename) return;
-    rememberFromFile(db, {
+    await persistUpload(db, {
       relativePath: `uploads/patient-portal/${file.filename}`,
       filePath: file.path,
-    }).catch(() => {});
+    });
   }
 
   router.post("/uploads/hmo-authorization", upload.single("file"), async (req, res) => {
@@ -2283,7 +2283,7 @@ function createPatientPortalRouter({
         entityType: "document",
         entityId: documentId,
       });
-      rememberPatientUpload(req.file);
+      await rememberPatientUpload(req.file);
       return res.status(201).json({
         document: {
           id: documentId,
@@ -2402,7 +2402,7 @@ function createPatientPortalRouter({
         entityType: "document",
         entityId: documentId,
       });
-      rememberPatientUpload(req.file);
+      await rememberPatientUpload(req.file);
       try {
         await documentUploadConsent.attachDocumentToConsent(db, {
           patientId: userId,
@@ -2841,7 +2841,7 @@ function createPatientPortalRouter({
         entityType: "document",
         entityId: documentId,
       });
-      rememberPatientUpload(req.file);
+      await rememberPatientUpload(req.file);
       return res.status(201).json({
         document: {
           id: documentId,

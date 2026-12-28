@@ -11,7 +11,7 @@ const {
   commitStagedRestoreFiles,
   abortStagedRestoreFiles,
 } = require("./backupRestorePaths");
-const { rememberBlob, rememberFromFile, readBlob } = require("./clinicUploadBlobs");
+const { rememberBlob, rememberFromFile, readBlob, readBlobForStoredName } = require("./clinicUploadBlobs");
 
 const DEFAULT_ROOTS = [
   { name: "prescriptions", relative: path.join("uploads", "prescriptions") },
@@ -175,15 +175,26 @@ async function listReferencedUploads(db, { cwd = process.cwd(), roots = DEFAULT_
         }
       }
       if (!resolved) {
-        const guessed = posixJoin(
-          source.roots[0] ? path.join("uploads", source.roots[0], path.basename(stored)) : stored
-        );
-        const blob = await readBlob(db, guessed);
+        for (const root of roots) {
+          const candidate = path.join(cwd, root.relative, path.basename(stored));
+          if (fs.existsSync(candidate)) {
+            resolved = {
+              root: root.name,
+              full: candidate,
+              relativePath: posixJoin(root.relative, path.basename(stored)),
+            };
+            break;
+          }
+        }
+      }
+      if (!resolved) {
+        const blob = await readBlobForStoredName(db, stored);
         if (blob?.buffer?.length) {
+          const relativePath = blob.key || posixJoin(source.roots[0] ? path.join("uploads", source.roots[0], path.basename(stored)) : stored);
           resolved = {
             root: source.roots[0],
             full: null,
-            relativePath: guessed,
+            relativePath,
             buffer: blob.buffer,
             fromBlob: true,
           };
@@ -197,6 +208,7 @@ async function listReferencedUploads(db, { cwd = process.cwd(), roots = DEFAULT_
           relativePath: posixJoin(source.roots[0] ? path.join("uploads", source.roots[0], path.basename(stored)) : stored),
           missing: true,
           reason: "missing_referenced_file",
+          locationResolved: false,
         });
         continue;
       }
@@ -222,6 +234,7 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS, 
   const included = [];
   const problems = [];
   const seen = new Set();
+  const packedHashes = new Set();
 
   const referenced = await listReferencedUploads(db, { cwd, roots });
   for (const ref of referenced) {
@@ -236,6 +249,8 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS, 
         continue;
       }
       const digest = crypto.createHash("sha256").update(ref.buffer).digest("hex");
+      if (packedHashes.has(digest)) continue;
+      packedHashes.add(digest);
       included.push({
         root: ref.root,
         relativePath: ref.relativePath.split(path.sep).join("/"),
@@ -271,6 +286,8 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS, 
       problems.push({ ...ref, missing: true, reason: "checksum_mismatch" });
       continue;
     }
+    if (packedHashes.has(digest)) continue;
+    packedHashes.add(digest);
     const entry = {
       root: ref.root,
       relativePath: ref.relativePath.split(path.sep).join("/"),
@@ -354,6 +371,25 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS, 
   };
 }
 
+async function inventoryUploadRecovery(db, { cwd = process.cwd(), roots = DEFAULT_ROOTS } = {}) {
+  const referenced = await listReferencedUploads(db, { cwd, roots });
+  const rows = referenced.map((file) => ({
+    recordId: file.recordId || null,
+    table: file.table || null,
+    fileName: file.relativePath || file.storedName || "unknown",
+    status: file.missing ? "missing" : file.fromBlob ? "recoverable_blob" : "recoverable_disk",
+    reason: file.reason || null,
+    locationResolved: !file.missing,
+  }));
+  return {
+    dryRun: true,
+    referenced: rows.length,
+    recoverable: rows.filter((row) => row.status !== "missing").length,
+    missing: rows.filter((row) => row.status === "missing").length,
+    files: rows,
+  };
+}
+
 function restoreUploadFiles(files, { cwd = process.cwd(), dryRun = true, roots = DEFAULT_ROOTS } = {}) {
   return restoreUploadFilesSafe(files, { cwd, dryRun, roots });
 }
@@ -394,13 +430,19 @@ function describeFileCoverage(files = {}) {
   }
   const packed = included.filter((file) => file.included !== false && (file.contentBase64 || file.sha256));
   const blobsPresent = packed.some((file) => Boolean(file.contentBase64));
+  const referencedCount = included.length + omitted.length;
+  const coveragePercent = referencedCount
+    ? Math.round((included.filter((file) => file.included !== false).length / referencedCount) * 100)
+    : null;
   if (omitted.length) {
     return {
       status: "incomplete",
-      label: "Incomplete — database stored; uploaded X-rays or PDFs were missing and not packed",
+      label: "Incomplete — database stored; some referenced documents were missing and not packed",
       embeddedFilesPresent: blobsPresent,
       packedCount: packed.length,
       omittedCount: omitted.length,
+      referencedCount,
+      coveragePercent,
     };
   }
   if (packed.length && !blobsPresent) {
@@ -426,7 +468,7 @@ module.exports = {
   REFERENCE_QUERIES,
   collectUploadFiles,
   listReferencedUploads,
-  restoreUploadFiles,
+  inventoryUploadRecovery,
   validatePackedRestoreManifest,
   stageRestoreUploadFiles,
   commitStagedRestoreFiles,

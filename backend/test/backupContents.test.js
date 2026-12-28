@@ -37,7 +37,7 @@ test("dsb contents use archive payload counts and flag missing files", () => {
     table_names: ["clinic_patient_records", "queue_entries"],
     payload,
     file_manifest: [
-      { relativePath: "uploads/xray.png", byteSize: 100, included: true },
+      { relativePath: "uploads/xray.png", byteSize: 100, included: true, sha256: "abc" },
       { relativePath: "uploads/missing.pdf", byteSize: 0, reason: "missing_referenced_file" },
     ],
     status: "success",
