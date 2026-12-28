@@ -4,16 +4,16 @@ const fs = require("fs");
 const path = require("path");
 
 const DEFAULTS = {
-  weekdayOpen: "00:00",
-  weekdayClose: "24:00",
-  weekendOpen: "00:00",
-  weekendClose: "24:00",
-  holidayOpen: "00:00",
-  holidayClose: "24:00",
+  weekdayOpen: "09:00",
+  weekdayClose: "16:00",
+  weekendOpen: "11:00",
+  weekendClose: "16:00",
+  holidayOpen: "11:00",
+  holidayClose: "16:00",
   slotMinutes: 30,
 };
 const SLOT_CAPACITY = 2;
-const ALL_DAY_BOOKING_MIGRATION = path.join(__dirname, "..", "migrations", "071_all_day_booking_hours.sql");
+const RESTORE_CLINIC_HOURS_MIGRATION = path.join(__dirname, "..", "migrations", "072_restore_clinic_hours.sql");
 
 async function queryMaybeMissingColumn(db, sql, params) {
   let savepoint = false;
@@ -272,10 +272,10 @@ function datesInMonth(year, month) {
   return dates;
 }
 
-async function applyAllDayBookingHours(db) {
-  const sql = fs.readFileSync(ALL_DAY_BOOKING_MIGRATION, "utf8");
+async function applyRestoredClinicHours(db) {
+  const sql = fs.readFileSync(RESTORE_CLINIC_HOURS_MIGRATION, "utf8");
   await db.query(sql);
-  return { file: path.basename(ALL_DAY_BOOKING_MIGRATION) };
+  return { file: path.basename(RESTORE_CLINIC_HOURS_MIGRATION) };
 }
 
 async function loadDefaults(db) {
@@ -699,7 +699,7 @@ module.exports = {
   slotPeriod,
   monthDateRange,
   datesInMonth,
-  applyAllDayBookingHours,
+  applyRestoredClinicHours,
   loadDefaults,
   mainBranchId,
   listCalendarBranches,

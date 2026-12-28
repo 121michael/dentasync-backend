@@ -650,15 +650,11 @@ async function ensureAppointmentLinkedToCatalogDentist(client, appointment) {
   return row;
 }
 
-async function createWalkInAppointmentForPatient(client, patient, { branchId = null, now = null, acceptanceClose = null } = {}) {
+async function createWalkInAppointmentForPatient(client, patient, { branchId = null } = {}) {
   const scopedBranchId = await concreteBranchId(client, branchId);
   let claimed;
   try {
-    claimed = await patientBranchBooking.claimEarliestWalkInSlot(client, {
-      branchId: scopedBranchId,
-      now,
-      acceptanceClose,
-    });
+    claimed = await patientBranchBooking.claimEarliestWalkInSlot(client, { branchId: scopedBranchId });
   } catch (error) {
     if (error?.code === "23505") {
       const conflict = new Error(NO_WALK_IN_SLOTS_MESSAGE);
@@ -746,7 +742,7 @@ async function findTodayAppointmentOutsideBranch(client, patientId, branchId) {
   }
 }
 
-async function resolveAppointmentForCheckIn(client, patient, { allowWalkIn = false, branchId = null, now = null, acceptanceClose = null } = {}) {
+async function resolveAppointmentForCheckIn(client, patient, { allowWalkIn = false, branchId = null } = {}) {
   let existing = await findAppointmentForCheckIn(client, { patientId: patient.id, branchId });
   if (!existing) {
     const elsewhere = await findTodayAppointmentOutsideBranch(client, patient.id, branchId);
@@ -766,7 +762,7 @@ async function resolveAppointmentForCheckIn(client, patient, { allowWalkIn = fal
   if (!allowWalkIn) {
     return { appointment: null, walkInCreated: false };
   }
-  const appointment = await createWalkInAppointmentForPatient(client, patient, { branchId, now, acceptanceClose });
+  const appointment = await createWalkInAppointmentForPatient(client, patient, { branchId });
   return { appointment, walkInCreated: true };
 }
 

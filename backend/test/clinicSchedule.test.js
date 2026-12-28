@@ -4,32 +4,25 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const clinicSchedule = require("../services/clinicSchedule");
 
-test("weekdays and weekends are open all day by default", () => {
+test("weekdays use 9:00–16:00 and weekends use 11:00–16:00 by default", () => {
   const monday = clinicSchedule.resolveOperatingHours("2026-09-28", null);
   const saturday = clinicSchedule.resolveOperatingHours("2026-09-26", null);
   const sunday = clinicSchedule.resolveOperatingHours("2026-09-27", null);
   assert.equal(monday.source, "weekday");
-  assert.equal(monday.open, "00:00");
-  assert.equal(monday.close, "24:00");
-  assert.equal(monday.compact, "24h");
+  assert.equal(monday.open, "09:00");
+  assert.equal(monday.close, "16:00");
+  assert.equal(monday.compact, "9-4");
   assert.equal(saturday.source, "weekend");
-  assert.equal(saturday.open, "00:00");
-  assert.equal(saturday.close, "24:00");
-  assert.equal(saturday.compact, "24h");
-  assert.equal(sunday.open, "00:00");
-  assert.equal(sunday.close, "24:00");
-
-  const times = clinicSchedule.generateSlotTimes("00:00", "24:00", 30);
-  assert.equal(times[0], "00:00");
-  assert.equal(times.at(-1), "23:30");
-  assert.equal(times.includes("16:00"), true);
+  assert.equal(saturday.open, "11:00");
+  assert.equal(sunday.open, "11:00");
+  assert.equal(sunday.close, "16:00");
 });
 
 test("holiday hours take precedence over weekday hours", () => {
   const hours = clinicSchedule.resolveOperatingHours("2026-09-28", { is_holiday: true, mode: "default" });
   assert.equal(hours.source, "holiday");
-  assert.equal(hours.open, "00:00");
-  assert.equal(hours.close, "24:00");
+  assert.equal(hours.open, "11:00");
+  assert.equal(hours.close, "16:00");
   assert.equal(hours.isHoliday, true);
 });
 
