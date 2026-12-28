@@ -29,6 +29,20 @@ test("Dentist Patient Details uses four My Profile style cards in order", () => 
   assert.doesNotMatch(page, /title: "Account Security"/);
 });
 
+test("Dental Documents card shows the file folder, not the allergies card", () => {
+  assert.match(page, /id: "documents"/);
+  assert.match(page, /title: "Dental Documents"/);
+  assert.match(page, /ref=\{filesSectionRef\}/);
+  const clinicalInfo = page.indexOf("<h2>Clinical Information</h2>");
+  const beforeClinical = page.lastIndexOf("{recordSection ===", clinicalInfo);
+  const clinicalGate = page.slice(beforeClinical, clinicalInfo);
+  assert.match(clinicalGate, /recordSection === "clinical" \? \(/);
+  assert.doesNotMatch(clinicalGate, /"documents"/);
+  const filesSection = page.indexOf("ref={filesSectionRef}");
+  const beforeFiles = page.lastIndexOf("{recordSection ===", filesSection);
+  assert.match(page.slice(beforeFiles, filesSection), /"documents"/);
+});
+
 test("Patient Details keeps authorized actions and status badges", () => {
   assert.match(page, /unlockDentistRecordAccess/);
   assert.match(page, /StatusBadge/);
