@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const crypto = require("node:crypto");
-const { collectUploadFiles, restoreUploadFiles, describeFileCoverage, DEFAULT_ROOTS } = require("../services/backupFiles");
+const { collectUploadFiles, restoreUploadFiles, describeFileCoverage, resolveBackupFilesCwd, DEFAULT_ROOTS } = require("../services/backupFiles");
 const { normalizeArchiveRelativePath, validatePackedRestoreManifest } = require("../services/backupRestorePaths");
 
 function writeDoc(root, name, body) {
@@ -15,6 +15,130 @@ function writeDoc(root, name, body) {
   fs.writeFileSync(full, body);
   return full;
 }
+
+test("legacy nested database files are packed once for repeated references", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-legacy-blob-"));
+  const body = Buffer.from("%PDF-1.4 synthetic legacy\n%%EOF\n");
+  const db = {
+    async query(sql) {
+      if (sql.includes("patient_portal_documents")) {
+        return { rows: [
+          { id: "a", stored_name: "scan.pdf", byte_size: body.length },
+          { id: "b", stored_name: "scan.pdf", byte_size: body.length },
+        ] };
+      }
+      if (sql.includes("regexp_replace")) {
+        return { rows: [{ relative_path: "uploads/medical-documents/legacy/scan.pdf", content: body, byte_size: body.length }] };
+      }
+      return { rows: [] };
+    },
+  };
+  const packed = await collectUploadFiles({ cwd, db });
+  assert.equal(packed.complete, true);
+  assert.equal(packed.referencedCount, 2);
+  assert.equal(packed.included.length, 1);
+  assert.equal(packed.included[0].relativePath, "uploads/medical-documents/scan.pdf");
+  assert.equal(packed.included[0].contentBase64, body.toString("base64"));
+});
+
+test("legacy reference tables without byte_size still contribute files", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-legacy-schema-"));
+  const body = Buffer.from("synthetic image");
+  writeDoc(path.join(cwd, "uploads", "patient-portal"), "scan.jpg", body);
+  const db = {
+    async query(sql) {
+      if (sql.includes("patient_portal_documents")) {
+        if (!sql.includes("NULL::bigint")) {
+          const error = new Error('column "byte_size" does not exist');
+          error.code = "42703";
+          throw error;
+        }
+        return { rows: [{ id: "a", stored_name: "scan.jpg", byte_size: null }] };
+      }
+      return { rows: [] };
+    },
+  };
+  const packed = await collectUploadFiles({ cwd, db });
+  assert.equal(packed.complete, true);
+  assert.equal(packed.included[0].contentBase64, body.toString("base64"));
+});
+
+test("sync documents can be recovered from a different supported blob root", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-cross-root-"));
+  const body = Buffer.from("%PDF-1.4 synthetic sync\n%%EOF\n");
+  const db = {
+    async query(sql) {
+      if (sql.includes("admin_portal_document_sync_jobs")) {
+        return { rows: [{ id: "sync-1", stored_name: "scan.pdf", byte_size: body.length }] };
+      }
+      if (sql.includes("regexp_replace")) {
+        return { rows: [{ relative_path: "uploads/patient-portal/scan.pdf", content: body,
+          sha256: crypto.createHash("sha256").update(body).digest("hex") }] };
+      }
+      return { rows: [] };
+    },
+  };
+  const packed = await collectUploadFiles({ cwd, db });
+  assert.equal(packed.complete, true);
+  assert.equal(packed.included[0].relativePath, "uploads/admin-document-sync/scan.pdf");
+  assert.equal(packed.included[0].contentBase64, body.toString("base64"));
+});
+
+test("a referenced file in another upload directory is packed at its expected location", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-alternate-disk-"));
+  const body = Buffer.from("%PDF-1.4 synthetic disk\n%%EOF\n");
+  writeDoc(path.join(cwd, "uploads", "medical-documents"), "scan.pdf", body);
+  const db = {
+    async query(sql) {
+      if (sql.includes("admin_portal_document_sync_jobs")) {
+        return { rows: [{ id: "sync-1", stored_name: "scan.pdf", byte_size: body.length }] };
+      }
+      return { rows: [] };
+    },
+  };
+  const packed = await collectUploadFiles({ cwd, db });
+  assert.equal(packed.complete, true);
+  assert.equal(packed.included.length, 1);
+  assert.equal(packed.included[0].relativePath, "uploads/admin-document-sync/scan.pdf");
+  assert.equal(packed.included[0].contentBase64, body.toString("base64"));
+});
+
+test("ambiguous legacy filenames are reported instead of selecting a random file", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-ambiguous-"));
+  const db = {
+    async query(sql) {
+      if (sql.includes("patient_portal_documents")) {
+        return { rows: [{ id: "a", stored_name: "scan.pdf", byte_size: null }] };
+      }
+      if (sql.includes("regexp_replace")) {
+        return { rows: [
+          { relative_path: "uploads/patient-portal/old/scan.pdf", content: Buffer.from("one") },
+          { relative_path: "uploads/medical-documents/old/scan.pdf", content: Buffer.from("two") },
+        ] };
+      }
+      return { rows: [] };
+    },
+  };
+  const packed = await collectUploadFiles({ cwd, db });
+  assert.equal(packed.complete, false);
+  assert.equal(packed.included.length, 0);
+  assert.equal(packed.omitted[0].reason, "ambiguous_stored_file");
+});
+
+test("an explicit incomplete manifest overrides a complete coverage marker", () => {
+  const coverage = describeFileCoverage({
+    included: [{ kind: "coverage", status: "complete" }, { included: true, contentBase64: "YQ==" }],
+    omitted: [{ reason: "missing_referenced_file" }],
+  });
+  assert.equal(coverage.status, "incomplete");
+  assert.equal(coverage.omittedCount, 1);
+});
+
+test("configured uploads directory and parent resolve to the same backup root", () => {
+  const parent = path.join(os.tmpdir(), "ds-configured-root");
+  assert.equal(resolveBackupFilesCwd({ UPLOADS_DIR: path.join(parent, "uploads") }), path.resolve(parent));
+  assert.equal(resolveBackupFilesCwd({ DENTASYNC_UPLOAD_ROOT: parent }), path.resolve(parent));
+});
 
 test("collectUploadFiles packs X-rays and PDFs with checksums and fails when a referenced file is missing", async () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-files-"));

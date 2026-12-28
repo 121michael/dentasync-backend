@@ -19,7 +19,7 @@ const {
 const clinicalPatients = require("../services/clinicalPatients");
 const patientData = require("../services/patientData");
 const { writeAdminAudit } = require("../services/adminAudit");
-const { persistUpload } = require("../services/clinicUploadBlobs");
+const { requireRememberFromFile } = require("../services/clinicUploadBlobs");
 const {
   findMatchingClinicalPatients,
   findPatientConflicts,
@@ -461,10 +461,10 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
           );
         }
         jobId = inserted.rows[0].id;
-        await persistUpload(db, {
+        await requireRememberFromFile(db, {
           relativePath: `uploads/admin-document-sync/${req.file.filename}`,
           filePath: req.file.path,
-        }).catch(() => {});
+        });
 
         const { withAiUsageContext } = require("../services/aiUsage");
         const extraction = await withAiUsageContext(
@@ -589,9 +589,9 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
           });
         }
         console.error("Document scan error:", error.message);
-        return res.status(isValidation ? 400 : 500).json({
+        return res.status(error.status || (isValidation ? 400 : 500)).json({
           message: error.message || "Unable to scan and extract document data.",
-          code: isValidation ? "INVALID_DOCUMENT" : undefined,
+          code: error.code || (isValidation ? "INVALID_DOCUMENT" : undefined),
         });
       }
     });

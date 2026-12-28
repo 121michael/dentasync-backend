@@ -14,8 +14,8 @@ test("upload is rejected when durable storage is unavailable", async () => {
   fs.writeFileSync(filePath, Buffer.from("png"));
   const db = { async query() { const error = new Error("missing"); error.code = "42P01"; throw error; } };
   await assert.rejects(
-    () => blobs.persistUpload(db, { relativePath: "uploads/patient-portal/scan.png", filePath }),
-    (error) => error.code === "DURABLE_STORE_FAILED"
+    () => blobs.requireRememberFromFile(db, { relativePath: "uploads/patient-portal/scan.png", filePath }),
+    (error) => error.code === "UPLOAD_DURABILITY_UNAVAILABLE" && error.status === 503
   );
 });
 

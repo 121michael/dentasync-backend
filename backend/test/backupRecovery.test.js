@@ -228,7 +228,7 @@ function createMemoryDb(options = {}) {
         payload: params[8],
         error_detail: null,
         finished_at: new Date().toISOString(),
-        pipeline_status: "completed",
+        pipeline_status: params[19] || "completed",
         storage_class: params[9] || "legacy_database",
         offsite_object_key: params[10] || null,
         offsite_verified: params[11] === true,
@@ -893,6 +893,9 @@ test("missing referenced upload stores a database backup that is not a full file
   const service = createBackupRecoveryService({ db, env: { BACKUP_SKIP_PG_DUMP: "true" }, notifyAdmin: async () => 0 });
   const backup = await service.createBackup({ type: "manual", actor: { id: "admin-1" } });
   assert.equal(backup.status, "success");
+  assert.equal(backup.pipelineStatus, "incomplete");
+  assert.equal(backup.restorable, false);
+  assert.equal(backup.downloadable, true);
   assert.equal(backup.limitedFileCoverage, true);
   assert.equal(backup.fileCoverage.status, "incomplete");
   assert.match(backup.fileCoverage.label, /not packed/i);
@@ -925,9 +928,10 @@ test("missing referenced upload stores a database backup that is not a full file
       }),
     /incomplete/
   );
-  const tested = await service.isolatedRestore({ backupId: backup.id, actor: { id: "admin-1" } });
-  assert.equal(tested.isolated, true);
-  assert.equal(tested.filesOpened, 0);
+  await assert.rejects(
+    () => service.isolatedRestore({ backupId: backup.id, actor: { id: "admin-1" } }),
+    /archive is incomplete|referenced uploaded files were not packed/i
+  );
 });
 
 test("wrong encryption key fails clearly and is not a successful restore", async () => {

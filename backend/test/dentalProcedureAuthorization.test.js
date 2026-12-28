@@ -449,6 +449,7 @@ test("upload of an unsigned PDF keeps draft status", async () => {
   };
   const db = {
     async query(sql, params) {
+      if (sql.includes("INSERT INTO clinic_upload_blobs")) return { rows: [] };
       if (sql.includes("SELECT * FROM dental_procedure_authorizations")) return { rows: [row] };
       if (sql.includes("UPDATE dental_procedure_authorizations")) {
         return {

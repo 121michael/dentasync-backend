@@ -4,7 +4,16 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
+// Match the largest supported upload (Admin Sync Data accepts 12 MB). Without
+// this, an upload could succeed on ephemeral disk and disappear on redeploy.
 const MAX_BLOB_BYTES = 12 * 1024 * 1024;
+
+function durabilityError(message = "Durable upload storage is unavailable. Ask an administrator to apply the clinic upload storage migration, then retry.") {
+  const error = new Error(message);
+  error.code = "UPLOAD_DURABILITY_UNAVAILABLE";
+  error.status = 503;
+  return error;
+}
 
 function posixRelative(relativePath) {
   return String(relativePath || "")
@@ -47,21 +56,40 @@ async function rememberBlob(db, { relativePath, buffer }) {
   }
 }
 
-async function persistUpload(db, { relativePath, filePath }) {
-  const stored = await rememberFromFile(db, { relativePath, filePath });
-  if (stored) return true;
-  const error = new Error(
-    "The file could not be stored durably. The upload was not saved. Apply the clinic upload storage migration if it is missing, then try again."
-  );
-  error.status = 503;
-  error.code = "DURABLE_STORE_FAILED";
-  throw error;
-}
-
 async function rememberFromFile(db, { relativePath, filePath }) {
   if (!filePath || !fs.existsSync(filePath)) return false;
   const buffer = fs.readFileSync(filePath);
   return rememberBlob(db, { relativePath, buffer });
+}
+
+async function requireRememberBlob(db, options) {
+  let saved = false;
+  try {
+    saved = await rememberBlob(db, options);
+  } catch {
+    throw durabilityError();
+  }
+  if (!saved) {
+    const bytes = options?.buffer?.length || 0;
+    const message = bytes > MAX_BLOB_BYTES
+      ? `This file is larger than the ${Math.floor(MAX_BLOB_BYTES / (1024 * 1024))} MB durable upload limit. Choose a smaller file and retry.`
+      : undefined;
+    throw durabilityError(message);
+  }
+  return true;
+}
+
+async function requireRememberFromFile(db, options) {
+  if (!options?.filePath || !fs.existsSync(options.filePath)) {
+    throw durabilityError("The uploaded file could not be read for durable storage. Please upload it again.");
+  }
+  let buffer;
+  try {
+    buffer = fs.readFileSync(options.filePath);
+  } catch {
+    throw durabilityError("The uploaded file could not be read for durable storage. Please upload it again.");
+  }
+  return requireRememberBlob(db, { relativePath: options.relativePath, buffer });
 }
 
 async function readBlob(db, relativePath) {
@@ -155,7 +183,8 @@ module.exports = {
   MAX_BLOB_BYTES,
   rememberBlob,
   rememberFromFile,
-  persistUpload,
+  requireRememberBlob,
+  requireRememberFromFile,
   readBlob,
   readBlobForStoredName,
   resolveStoredDocument,

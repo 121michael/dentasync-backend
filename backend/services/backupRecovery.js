@@ -283,6 +283,44 @@ function fileKind(name = "") {
   return ext || "file";
 }
 
+function verifyPackedBytes(file = {}) {
+  if (file.included === false) {
+    return {
+      verified: false,
+      reason: file.reason || "missing_referenced_file",
+      digest: null,
+      byteSize: null,
+    };
+  }
+  if (typeof file.contentBase64 !== "string") {
+    return {
+      verified: false,
+      reason: file.reason || (file.sha256 ? "bytes_not_in_archive" : "missing_referenced_file"),
+      digest: null,
+      byteSize: null,
+    };
+  }
+
+  let buffer;
+  try {
+    buffer = Buffer.from(file.contentBase64, "base64");
+    if (buffer.toString("base64") !== file.contentBase64) {
+      throw new Error("non-canonical base64");
+    }
+  } catch {
+    return { verified: false, reason: "unreadable_packed_file", digest: null, byteSize: null };
+  }
+
+  const digest = crypto.createHash("sha256").update(buffer).digest("hex");
+  if (!file.sha256 || digest !== String(file.sha256).toLowerCase()) {
+    return { verified: false, reason: "checksum_mismatch", digest, byteSize: buffer.length };
+  }
+  if (file.byteSize != null && Number.isFinite(Number(file.byteSize)) && Number(file.byteSize) !== buffer.length) {
+    return { verified: false, reason: "size_mismatch", digest, byteSize: buffer.length };
+  }
+  return { verified: true, reason: null, digest, byteSize: buffer.length };
+}
+
 function extractArchiveFile(row, fileName) {
   if (!row?.payload) return null;
   let archivePayload = null;
@@ -294,7 +332,7 @@ function extractArchiveFile(row, fileName) {
   }
   const files = archivePayload?.files?.included || [];
   const match = files.find((file) => (file.relativePath || file.storedName) === fileName);
-  if (!match?.contentBase64) return null;
+  if (!match || !verifyPackedBytes(match).verified) return null;
   const kind = fileKind(fileName);
   if (kind !== "image" && kind !== "pdf") return null;
   return {
@@ -304,40 +342,18 @@ function extractArchiveFile(row, fileName) {
   };
 }
 
-function verifyPackedBytes(file = {}) {
-  if (!file.contentBase64) {
-    return {
-      verified: false,
-      reason: file.reason || (file.sha256 ? "bytes_not_in_archive" : "missing_referenced_file"),
-      digest: null,
-      byteSize: null,
-    };
-  }
-  let buffer;
-  try {
-    buffer = Buffer.from(String(file.contentBase64), "base64");
-  } catch {
-    return { verified: false, reason: "unreadable_packed_file", digest: null, byteSize: null };
-  }
-  const digest = crypto.createHash("sha256").update(buffer).digest("hex");
-  if (file.sha256 && digest !== String(file.sha256).toLowerCase()) {
-    return { verified: false, reason: "checksum_mismatch", digest, byteSize: buffer.length };
-  }
-  if (file.byteSize != null && Number.isFinite(Number(file.byteSize)) && Number(file.byteSize) !== buffer.length) {
-    return { verified: false, reason: "size_mismatch", digest, byteSize: buffer.length };
-  }
-  return { verified: true, reason: null, digest, byteSize: buffer.length };
-}
-
 function safeFileEntry(file = {}) {
   const verified = verifyPackedBytes(file);
+  const name = file.relativePath || file.storedName || file.fileName || "unknown";
   return {
-    fileName: file.relativePath || file.storedName || file.fileName || "unknown",
-    fileType: fileKind(file.relativePath || file.storedName || file.fileName || ""),
-    byteSize: verified.byteSize || Number(file.byteSize || file.size || 0) || null,
+    fileName: name,
+    fileType: fileKind(name),
+    byteSize: verified.byteSize ?? (Number(file.byteSize || file.size || 0) || null),
     status: verified.verified ? "included" : "missing",
     reason: verified.reason,
-    recordId: file.recordId || null,
+    recordId: file.recordId == null ? null : String(file.recordId),
+    referenceTable: file.table || null,
+    referenceId: file.recordId == null ? null : String(file.recordId),
     previewAvailable: Boolean(verified.verified && file.contentBase64),
   };
 }
@@ -388,14 +404,12 @@ function buildBackupContents(row = {}) {
     ? row.file_manifest.filter((file) => file && file.kind !== "coverage")
     : [];
   const byPath = new Map();
+  let anonymousIndex = 0;
   for (const file of [...manifestFiles, ...payloadFiles]) {
-    const key = file.relativePath || file.storedName || file.fileName;
-    if (!key) continue;
+    const key = file.relativePath || file.storedName || file.fileName || `__missing_file_path_${anonymousIndex++}`;
     byPath.set(key, { ...(byPath.get(key) || {}), ...file });
   }
-  const rawFiles = byPath.size
-    ? [...byPath.values()]
-    : payloadFiles;
+  const rawFiles = byPath.size ? [...byPath.values()] : payloadFiles;
   const files = rawFiles.map((file) => safeFileEntry(file));
   const missingFiles = files.filter((file) => file.status === "missing");
   const includedFiles = files.filter((file) => file.status === "included");
@@ -417,7 +431,7 @@ function buildBackupContents(row = {}) {
       : null,
     coverageStatus: missingFiles.length ? "incomplete" : files.length ? "complete" : "unknown",
     missingFiles: missingFiles.map((file) => ({
-      recordId: file.recordId || null,
+      recordId: file.recordId,
       fileName: file.fileName,
       fileType: file.fileType,
       status: "missing",
@@ -439,7 +453,6 @@ function buildBackupContents(row = {}) {
 }
 function publicBackup(row) {
   if (!row) return null;
-  const pipeline = row.pipeline_status || (row.status === "success" ? "completed" : row.status === "failed" ? "failed" : row.status);
   const storageClass = row.storage_class || "legacy_database";
   const offsiteVerified = row.offsite_verified === true || row.offsite_verified === "t";
   const isDump = row.archive_format === ARCHIVE_FORMAT || String(row.file_name || "").toLowerCase().endsWith(".dump");
@@ -455,6 +468,12 @@ function publicBackup(row) {
         included: Array.isArray(row.file_manifest) ? row.file_manifest : [],
         omitted: Array.isArray(row.file_manifest) ? row.file_manifest.filter((file) => file?.reason) : [],
       });
+  // Coverage is authoritative when an older row says "completed" despite a
+  // manifest that records missing referenced uploads.
+  const incompleteFiles = !isDump && fileCoverage.status === "incomplete";
+  const pipeline = incompleteFiles
+    ? "incomplete"
+    : row.pipeline_status || (row.status === "success" ? "completed" : row.status === "failed" ? "failed" : row.status);
   return {
     id: row.id,
     backupType: row.backup_type,
@@ -503,7 +522,11 @@ function publicBackup(row) {
     limitedFileCoverage: isDump || fileCoverage.status === "incomplete" || fileCoverage.status === "database_only",
     legacyDatabaseStored: Boolean(row.payload) || storageClass === "legacy_database" || storageClass === "both",
     downloadable: row.status === "success" && Number(row.byte_size || 0) > 0,
-    restorable: row.status === "success" && Number(row.byte_size || 0) > 0 && Boolean(row.checksum_sha256),
+    restorable:
+      row.status === "success" &&
+      !incompleteFiles &&
+      Number(row.byte_size || 0) > 0 &&
+      Boolean(row.checksum_sha256),
   };
 }
 
@@ -1187,6 +1210,7 @@ function createBackupRecoveryService({
           pgDump.status,
           wrappedPostgres.encryption,
           scheduleSlot,
+          files.complete ? "completed" : "incomplete",
         ];
         let saved;
         try {
@@ -1203,7 +1227,7 @@ function createBackupRecoveryService({
                  payload = $9,
                  error_detail = NULL,
                  finished_at = CURRENT_TIMESTAMP,
-                 pipeline_status = 'completed',
+                 pipeline_status = $20,
                  storage_class = $10,
                  offsite_object_key = $11,
                  offsite_verified = $12,
@@ -1222,6 +1246,11 @@ function createBackupRecoveryService({
           );
         } catch (error) {
           if (error?.code !== "42703") throw error;
+          if (!files.complete) {
+            throw new Error(
+              "Backup schema cannot record incomplete file coverage. Apply the current Backup & Recovery migration before creating this backup."
+            );
+          }
           saved = await db.query(
             `UPDATE admin_portal_backups
              SET status = 'success',
@@ -2057,9 +2086,7 @@ function createBackupRecoveryService({
         error.status = 400;
         throw error;
       }
-      const parsed = parseAndValidatePayload(await loadArchiveBuffer(row), row.checksum_sha256, {
-        allowIncompleteFiles: true,
-      });
+      const parsed = parseAndValidatePayload(await loadArchiveBuffer(row), row.checksum_sha256);
       const packedFiles = (parsed.files?.included || []).filter((file) => file?.contentBase64 && file?.kind !== "coverage");
       validatePackedRestoreManifest(packedFiles, { roots: DEFAULT_ROOTS });
       const coverage = describeFileCoverage(parsed.files || {});

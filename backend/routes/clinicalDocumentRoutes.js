@@ -5,7 +5,7 @@ const path = require("path");
 const multer = require("multer");
 const medicalDocuments = require("../services/medicalDocuments");
 const clinicalDocuments = require("../services/clinicalDocuments");
-const { persistUpload, resolveStoredDocument } = require("../services/clinicUploadBlobs");
+const { requireRememberFromFile, resolveStoredDocument } = require("../services/clinicUploadBlobs");
 const { writeAdminAudit } = require("../services/adminAudit");
 
 function attachClinicalDocumentRoutes(router, {
@@ -76,6 +76,10 @@ function attachClinicalDocumentRoutes(router, {
       const documentId = clinicalDocuments.newDocumentId();
       const originalName = clinicalDocuments.sanitizeOriginalName(file.originalname, category.label);
       const notes = clinicalDocuments.sanitizeNotes(req.body?.notes);
+      await requireRememberFromFile(db, {
+        relativePath: `uploads/patient-portal/${file.filename}`,
+        filePath: file.path,
+      });
       const inserted = await clinicalDocuments.insertClinicDocument(db, {
         id: documentId,
         userId: linkedUserId,
@@ -89,10 +93,6 @@ function attachClinicalDocumentRoutes(router, {
         originatingBranchId: opened.branchId || null,
         uploadedByRole: opened.actor.role,
         uploadedBy: String(opened.actor.id),
-      });
-      await persistUpload(db, {
-        relativePath: `uploads/patient-portal/${file.filename}`,
-        filePath: file.path,
       });
       writeAdminAudit(db, {
         actorId: String(opened.actor.id),
@@ -362,6 +362,10 @@ function attachClinicalDocumentRoutes(router, {
         return res.status(404).json({ message: "Document not found." });
       }
       const originalName = clinicalDocuments.sanitizeOriginalName(file.originalname, current.rows[0].original_name);
+      await requireRememberFromFile(db, {
+        relativePath: `uploads/patient-portal/${file.filename}`,
+        filePath: file.path,
+      });
       await db.query(
         `UPDATE patient_portal_documents
          SET stored_name = $1,
@@ -380,10 +384,6 @@ function attachClinicalDocumentRoutes(router, {
           [file.filename, originalName, file.mimetype, file.size, req.params.documentId, ownerValue]
         );
       });
-      await persistUpload(db, {
-        relativePath: `uploads/patient-portal/${file.filename}`,
-        filePath: file.path,
-      }).catch(() => {});
       return res.json({
         message: "Document file replaced. History and retention dates were kept.",
         document: {

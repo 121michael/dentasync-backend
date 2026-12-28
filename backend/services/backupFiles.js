@@ -11,7 +11,7 @@ const {
   commitStagedRestoreFiles,
   abortStagedRestoreFiles,
 } = require("./backupRestorePaths");
-const { rememberBlob, rememberFromFile, readBlob, readBlobForStoredName } = require("./clinicUploadBlobs");
+const { rememberBlob, rememberFromFile, readBlob } = require("./clinicUploadBlobs");
 
 const DEFAULT_ROOTS = [
   { name: "prescriptions", relative: path.join("uploads", "prescriptions") },
@@ -102,21 +102,70 @@ function rootByName(name, roots = DEFAULT_ROOTS) {
 function resolveBackupFilesCwd(env = process.env, fallback = process.cwd()) {
   const configured = env.DENTASYNC_UPLOAD_ROOT || env.UPLOADS_DIR;
   if (configured && String(configured).trim()) {
-    return path.resolve(String(configured).trim());
+    const resolved = path.resolve(String(configured).trim());
+    // Deployments may configure the uploads directory itself or its parent.
+    return path.basename(resolved).toLowerCase() === "uploads" ? path.dirname(resolved) : resolved;
   }
   const candidates = [fallback, path.join(fallback, "backend"), path.join(__dirname, "..")];
   for (const dir of candidates) {
     if (!dir) continue;
     const uploads = path.join(dir, "uploads");
-    if (
-      fs.existsSync(path.join(uploads, "patient-portal")) ||
-      fs.existsSync(path.join(uploads, "prescriptions")) ||
-      fs.existsSync(path.join(uploads, "medical-documents"))
-    ) {
+    if (DEFAULT_ROOTS.some((root) => fs.existsSync(path.join(dir, root.relative)))) {
       return path.resolve(dir);
     }
   }
   return path.resolve(fallback);
+}
+
+async function findReferencedBlob(db, stored, source, roots) {
+  if (!db || typeof db.query !== "function") return null;
+  const base = path.posix.basename(stored);
+  const rootPaths = source.roots
+    .map((name) => rootByName(name, roots))
+    .filter(Boolean)
+    .map((root) => ({ name: root.name, relative: root.relative.split(path.sep).join("/") }));
+  const explicit = rootPaths.find((root) => stored.startsWith(`${root.relative}/`));
+  const orderedRoots = explicit ? [explicit, ...rootPaths.filter((root) => root !== explicit)] : rootPaths;
+  const candidates = [
+    ...(explicit ? [{ key: stored, root: explicit.name }] : []),
+    ...orderedRoots.map((root) => ({ key: `${root.relative}/${base}`, root: root.name })),
+    { key: `uploads/${base}`, root: orderedRoots[0]?.name },
+    { key: base, root: orderedRoots[0]?.name },
+  ];
+  const checked = new Set();
+  for (const { key, root } of candidates) {
+    if (checked.has(key)) continue;
+    checked.add(key);
+    const blob = await readBlob(db, key);
+    if (blob?.buffer?.length) return { ...blob, root };
+  }
+
+  // Older uploads can be stored in another upload root or a subdirectory.
+  // Accept a basename lookup only when it resolves to one supported file.
+  if (!orderedRoots.length) return null;
+  const supportedPaths = roots.map((root) => root.relative.split(path.sep).join("/"));
+  try {
+    const result = await db.query(
+      `SELECT relative_path, content, sha256, byte_size FROM clinic_upload_blobs
+       WHERE regexp_replace(replace(relative_path, chr(92), '/'), '^.*/', '') = $1
+         AND replace(relative_path, chr(92), '/') LIKE ANY($2::text[])
+       LIMIT 2`,
+      [base, supportedPaths.map((root) => `${root}/%`)]
+    );
+    if (result.rows.length > 1) return { ambiguous: true };
+    const row = result.rows[0];
+    if (!row?.content) return null;
+    const key = String(row.relative_path).replace(/\\/g, "/");
+    const root = orderedRoots.find((item) => key.startsWith(`${item.relative}/`)) || orderedRoots[0];
+    return {
+      buffer: Buffer.isBuffer(row.content) ? row.content : Buffer.from(row.content),
+      sha256: row.sha256,
+      root: root.name,
+    };
+  } catch (error) {
+    if (error?.code === "42P01" || error?.code === "42703") return null;
+    throw error;
+  }
 }
 
 async function listReferencedUploads(db, { cwd = process.cwd(), roots = DEFAULT_ROOTS } = {}) {
@@ -128,8 +177,19 @@ async function listReferencedUploads(db, { cwd = process.cwd(), roots = DEFAULT_
       const result = await db.query(source.sql);
       rows = result.rows || [];
     } catch (error) {
-      if (error?.code === "42P01" || error?.code === "42703") continue;
-      throw error;
+      if (error?.code === "42P01") continue;
+      if (error?.code === "42703" && /byte_size/i.test(error.message || "")) {
+        const result = await db.query(
+          `SELECT id::text AS id, stored_name, NULL::bigint AS byte_size FROM ${source.table}
+           WHERE stored_name IS NOT NULL AND stored_name <> ''`
+        );
+        rows = result.rows || [];
+      } else if (error?.code === "42703") {
+        referenced.push({ table: source.table, missing: true, reason: "reference_inventory_unavailable" });
+        continue;
+      } else {
+        throw error;
+      }
     }
     for (const row of rows) {
       const stored = String(row.stored_name || "").replace(/\\/g, "/");
@@ -175,26 +235,42 @@ async function listReferencedUploads(db, { cwd = process.cwd(), roots = DEFAULT_
         }
       }
       if (!resolved) {
-        for (const root of roots) {
-          const candidate = path.join(cwd, root.relative, path.basename(stored));
-          if (fs.existsSync(candidate)) {
+        const alternateFiles = roots
+          .filter((root) => !source.roots.includes(root.name))
+          .map((root) => path.join(cwd, root.relative, path.basename(stored)))
+          .filter((full) => fs.existsSync(full));
+        if (alternateFiles.length > 1) {
+          referenced.push({ table: source.table, recordId: row.id, storedName: stored, missing: true, reason: "ambiguous_stored_file" });
+          continue;
+        }
+        if (alternateFiles.length === 1) {
+          const targetRoot = rootByName(source.roots[0], roots);
+          if (targetRoot) {
             resolved = {
-              root: root.name,
-              full: candidate,
-              relativePath: posixJoin(root.relative, path.basename(stored)),
+              root: targetRoot.name,
+              full: alternateFiles[0],
+              relativePath: posixJoin(targetRoot.relative, path.basename(stored)),
             };
-            break;
           }
         }
       }
       if (!resolved) {
-        const blob = await readBlobForStoredName(db, stored);
+        const blob = await findReferencedBlob(db, stored, source, roots);
+        if (blob?.ambiguous) {
+          referenced.push({ table: source.table, recordId: row.id, storedName: stored, missing: true, reason: "ambiguous_stored_file" });
+          continue;
+        }
         if (blob?.buffer?.length) {
-          const relativePath = blob.key || posixJoin(source.roots[0] ? path.join("uploads", source.roots[0], path.basename(stored)) : stored);
+          if (blob.sha256 && crypto.createHash("sha256").update(blob.buffer).digest("hex") !== blob.sha256) {
+            referenced.push({ table: source.table, recordId: row.id, storedName: stored, missing: true, reason: "checksum_mismatch" });
+            continue;
+          }
+          const blobRoot = rootByName(blob.root, roots) || rootByName(source.roots[0], roots);
+          const guessed = posixJoin(blobRoot ? path.join(blobRoot.relative, path.basename(stored)) : stored);
           resolved = {
-            root: source.roots[0],
+            root: blobRoot?.name,
             full: null,
-            relativePath,
+            relativePath: guessed,
             buffer: blob.buffer,
             fromBlob: true,
           };
@@ -208,7 +284,6 @@ async function listReferencedUploads(db, { cwd = process.cwd(), roots = DEFAULT_
           relativePath: posixJoin(source.roots[0] ? path.join("uploads", source.roots[0], path.basename(stored)) : stored),
           missing: true,
           reason: "missing_referenced_file",
-          locationResolved: false,
         });
         continue;
       }
@@ -234,7 +309,18 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS, 
   const included = [];
   const problems = [];
   const seen = new Set();
-  const packedHashes = new Set();
+  const includedPaths = new Map();
+  function addIncluded(entry) {
+    const previous = includedPaths.get(entry.relativePath);
+    if (previous) {
+      if (previous.sha256 !== entry.sha256) {
+        problems.push({ relativePath: entry.relativePath, table: entry.table, recordId: entry.recordId, missing: true, reason: "conflicting_file_contents" });
+      }
+      return;
+    }
+    includedPaths.set(entry.relativePath, entry);
+    included.push(entry);
+  }
 
   const referenced = await listReferencedUploads(db, { cwd, roots });
   for (const ref of referenced) {
@@ -249,9 +335,7 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS, 
         continue;
       }
       const digest = crypto.createHash("sha256").update(ref.buffer).digest("hex");
-      if (packedHashes.has(digest)) continue;
-      packedHashes.add(digest);
-      included.push({
+      addIncluded({
         root: ref.root,
         relativePath: ref.relativePath.split(path.sep).join("/"),
         byteSize: ref.buffer.length,
@@ -286,8 +370,6 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS, 
       problems.push({ ...ref, missing: true, reason: "checksum_mismatch" });
       continue;
     }
-    if (packedHashes.has(digest)) continue;
-    packedHashes.add(digest);
     const entry = {
       root: ref.root,
       relativePath: ref.relativePath.split(path.sep).join("/"),
@@ -298,7 +380,7 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS, 
       recordId: ref.recordId,
     };
     if (includeBytes) entry.contentBase64 = buffer.toString("base64");
-    included.push(entry);
+    addIncluded(entry);
     if (buffer && db) {
       await rememberBlob(db, { relativePath: entry.relativePath, buffer }).catch(() => {});
     } else if (ref.full && db) {
@@ -354,7 +436,7 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS, 
         included: true,
       };
       if (includeBytes) entry.contentBase64 = buffer.toString("base64");
-      included.push(entry);
+      addIncluded(entry);
     }
   }
 
@@ -371,9 +453,13 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS, 
   };
 }
 
+function restoreUploadFiles(files, { cwd = process.cwd(), dryRun = true, roots = DEFAULT_ROOTS } = {}) {
+  return restoreUploadFilesSafe(files, { cwd, dryRun, roots });
+}
+
 async function inventoryUploadRecovery(db, { cwd = process.cwd(), roots = DEFAULT_ROOTS } = {}) {
   const referenced = await listReferencedUploads(db, { cwd, roots });
-  const rows = referenced.map((file) => ({
+  const files = referenced.map((file) => ({
     recordId: file.recordId || null,
     table: file.table || null,
     fileName: file.relativePath || file.storedName || "unknown",
@@ -383,15 +469,11 @@ async function inventoryUploadRecovery(db, { cwd = process.cwd(), roots = DEFAUL
   }));
   return {
     dryRun: true,
-    referenced: rows.length,
-    recoverable: rows.filter((row) => row.status !== "missing").length,
-    missing: rows.filter((row) => row.status === "missing").length,
-    files: rows,
+    referenced: files.length,
+    recoverable: files.filter((file) => file.status !== "missing").length,
+    missing: files.filter((file) => file.status === "missing").length,
+    files,
   };
-}
-
-function restoreUploadFiles(files, { cwd = process.cwd(), dryRun = true, roots = DEFAULT_ROOTS } = {}) {
-  return restoreUploadFilesSafe(files, { cwd, dryRun, roots });
 }
 
 function stripFileBytes(files) {
@@ -412,6 +494,21 @@ function describeFileCoverage(files = {}) {
   const marker = rawIncluded.find((file) => file?.kind === "coverage");
   const included = rawIncluded.filter((file) => file?.kind !== "coverage");
   const omitted = files.omitted || files.problems || [];
+  const referencedCount = included.length + omitted.length;
+  const coveragePercent = referencedCount
+    ? Math.round((included.filter((file) => file.included !== false).length / referencedCount) * 100)
+    : null;
+  if (omitted.length) {
+    return {
+      status: "incomplete",
+      label: "Incomplete — database stored; uploaded X-rays or PDFs were missing and not packed",
+      embeddedFilesPresent: included.some((file) => Boolean(file.contentBase64)),
+      packedCount: included.filter((file) => file.included !== false && (file.contentBase64 || file.sha256)).length,
+      omittedCount: omitted.length,
+      referencedCount,
+      coveragePercent,
+    };
+  }
   if (marker?.status) {
     return {
       status: marker.status,
@@ -426,25 +523,12 @@ function describeFileCoverage(files = {}) {
       embeddedFilesPresent: Boolean(marker.embeddedFilesPresent),
       packedCount: marker.packedCount ?? included.length,
       omittedCount: omitted.length,
-    };
-  }
-  const packed = included.filter((file) => file.included !== false && (file.contentBase64 || file.sha256));
-  const blobsPresent = packed.some((file) => Boolean(file.contentBase64));
-  const referencedCount = included.length + omitted.length;
-  const coveragePercent = referencedCount
-    ? Math.round((included.filter((file) => file.included !== false).length / referencedCount) * 100)
-    : null;
-  if (omitted.length) {
-    return {
-      status: "incomplete",
-      label: "Incomplete — database stored; some referenced documents were missing and not packed",
-      embeddedFilesPresent: blobsPresent,
-      packedCount: packed.length,
-      omittedCount: omitted.length,
       referencedCount,
       coveragePercent,
     };
   }
+  const packed = included.filter((file) => file.included !== false && (file.contentBase64 || file.sha256));
+  const blobsPresent = packed.some((file) => Boolean(file.contentBase64));
   if (packed.length && !blobsPresent) {
     return {
       status: "database_only",
@@ -452,6 +536,8 @@ function describeFileCoverage(files = {}) {
       embeddedFilesPresent: false,
       packedCount: packed.length,
       omittedCount: 0,
+      referencedCount,
+      coveragePercent,
     };
   }
   return {
@@ -460,6 +546,8 @@ function describeFileCoverage(files = {}) {
     embeddedFilesPresent: blobsPresent,
     packedCount: packed.length,
     omittedCount: 0,
+    referencedCount,
+    coveragePercent,
   };
 }
 
