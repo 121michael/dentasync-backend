@@ -109,7 +109,7 @@ const { createCleaningReminderJob } = require("./services/cleaningReminders");
 const { createAppointmentReminderJob } = require("./services/appointmentReminderJob");
 const { createUnproceededAppointmentCancelJob } = require("./services/unproceededAppointmentCancelJob");
 const { createDocumentSyncCleanupJob } = require("./services/documentSyncCleanupJob");
-const { createBackupScheduleJob, createInternalBackupCronHandler } = require("./services/backupRecovery");
+const { createBackupRecoveryService, createBackupScheduleJob, createInternalBackupCronHandler } = require("./services/backupRecovery");
 const path = require("path");
 
 const clinicSms = createClinicSmsService({
@@ -426,7 +426,15 @@ if (require.main === module) {
         console.error("Prescription schema apply failed:", error.message);
       });
     applyAdminBackupSchema(db)
-      .then((result) => console.log(`Backup catalog columns ready (${result.file}).`))
+      .then(async (result) => {
+        console.log(`Backup catalog columns ready (${result.file}).`);
+        try {
+          const cleanup = await createBackupRecoveryService({ db }).failInterruptedJobs();
+          console.log(`Closed ${cleanup.updated} interrupted backup job(s).`);
+        } catch (error) {
+          console.error("Interrupted backup cleanup failed:", error.message);
+        }
+      })
       .catch((error) => {
         console.error("Backup schema apply failed:", error.message);
       });

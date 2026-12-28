@@ -53,6 +53,8 @@ const FORMAT_VERSION = 2;
 const SUPPORTED_FORMATS = new Set([1, 2]);
 const BACKUP_LOCK = 87412001;
 const RESTORE_LOCK = 87412002;
+const INTERRUPTED_JOB_MESSAGE =
+  "Backup job stopped before the archive was stored (server restarted or the process died). This is not a usable backup file.";
 const RESTORE_FILES_PENDING = "restore_files_pending";
 const RESTORE_PRODUCTION_DONE = "production_restored";
 const MAX_BACKUP_BYTES = 80 * 1024 * 1024;
@@ -359,7 +361,44 @@ function safeFileEntry(file = {}) {
   };
 }
 
+function unfinishedBackupLimitation(row = {}) {
+  const stored = String(row.error_detail || "").trim();
+  if (stored) return stored;
+  if (row.status === "in_progress") {
+    return "This backup is still running. Wait until size is greater than 0 B, then open contents again.";
+  }
+  return "This backup never finished. No archive was stored, so there is nothing to inspect.";
+}
+
+function buildUnfinishedBackupContents(row = {}) {
+  return {
+    backupId: row.id,
+    createdAt: row.created_at || row.finished_at || null,
+    format: "unknown",
+    byteSize: Number(row.byte_size || 0),
+    tableCount: 0,
+    recordCount: null,
+    includedFileCount: 0,
+    missingFileCount: 0,
+    referencedFileCount: 0,
+    coveragePercent: null,
+    coverageStatus: "unknown",
+    missingFiles: [],
+    verificationStatus: "unverified",
+    restoreTestStatus: "not_run",
+    countsSource: "unavailable",
+    limitation: unfinishedBackupLimitation(row),
+    categories: [],
+    files: [],
+    readOnly: true,
+    unfinished: true,
+  };
+}
+
 function buildBackupContents(row = {}) {
+  if (row.status !== "success" || Number(row.byte_size || 0) <= 0) {
+    return buildUnfinishedBackupContents(row);
+  }
   const isDump = row.archive_format === ARCHIVE_FORMAT || String(row.file_name || "").toLowerCase().endsWith(".dump");
   const dumpManifest = typeof row.dump_manifest === "string"
     ? JSON.parse(row.dump_manifest || "{}")
@@ -688,6 +727,30 @@ function createBackupRecoveryService({
       }
     }
     return false;
+  }
+
+  async function failInterruptedJobs() {
+    if (await jobIsRunning()) {
+      return { updated: 0 };
+    }
+    try {
+      const result = await db.query(
+        `UPDATE admin_portal_backups
+         SET status = 'failed',
+             pipeline_status = 'failed',
+             error_detail = COALESCE(NULLIF(BTRIM(COALESCE(error_detail, '')), ''), $1),
+             finished_at = COALESCE(finished_at, CURRENT_TIMESTAMP)
+         WHERE status = 'in_progress' -- fail interrupted backup jobs
+         RETURNING id`,
+        [INTERRUPTED_JOB_MESSAGE]
+      );
+      return { updated: result.rowCount ?? result.rows?.length ?? 0 };
+    } catch (error) {
+      if (error?.code === "42P01" || error?.code === "42703") {
+        return { updated: 0 };
+      }
+      throw error;
+    }
   }
 
   async function recordOperation({ backupId, operation, status, actor, detail }) {
@@ -1321,6 +1384,7 @@ function createBackupRecoveryService({
   }
 
   async function getOverview() {
+    await failInterruptedJobs();
     const settings = await loadSettings();
     let backups = [];
     try {
@@ -2605,6 +2669,7 @@ function createBackupRecoveryService({
     BACKUP_MAGIC,
     FORMAT_VERSION,
     getOverview,
+    failInterruptedJobs,
     loadSettings,
     saveSettings,
     createBackup,

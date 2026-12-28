@@ -26,7 +26,8 @@ WHERE pipeline_status IS NULL;
 ALTER TABLE admin_portal_backups DROP CONSTRAINT IF EXISTS admin_portal_backups_backup_type_check;
 ALTER TABLE admin_portal_backups
   ADD CONSTRAINT admin_portal_backups_backup_type_check
-  CHECK (backup_type IN ('manual', 'scheduled', 'safety', 'upload', 'daily', 'weekly', 'monthly', 'pre_update'));
+  CHECK (backup_type IN ('manual', 'scheduled', 'safety', 'upload', 'daily', 'weekly', 'monthly', 'pre_update'))
+  NOT VALID;
 
 ALTER TABLE admin_portal_backup_operations DROP CONSTRAINT IF EXISTS admin_portal_backup_operations_operation_check;
 ALTER TABLE admin_portal_backup_operations
@@ -34,4 +35,5 @@ ALTER TABLE admin_portal_backup_operations
   CHECK (operation IN (
     'create', 'restore', 'delete', 'download', 'validate', 'upload', 'settings',
     'isolated_restore', 'offsite_upload', 'verify', 'transfer', 'notify', 'cron'
-  ));
+  ))
+  NOT VALID;

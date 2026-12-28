@@ -25,6 +25,8 @@ test("contents mark a file included only when packed bytes match the checksum", 
   const checksumOnly = buildBackupContents({
     id: "dsb-1",
     file_name: "clinic.dsb",
+    status: "success",
+    byte_size: 800,
     file_manifest: [
       { relativePath: "uploads/patient-portal/a.png", included: true, sha256: "abc", byteSize: 12 },
       { relativePath: "uploads/patient-portal/b.png", included: false, reason: "missing_referenced_file", recordId: "9" },
@@ -37,6 +39,8 @@ test("contents mark a file included only when packed bytes match the checksum", 
   const verified = buildBackupContents({
     id: "dsb-2",
     file_name: "clinic.dsb",
+    status: "success",
+    byte_size: 800,
     payload: gzipJson({
       files: {
         included: [{
@@ -56,6 +60,8 @@ test("contents mark a file included only when packed bytes match the checksum", 
   const mismatched = buildBackupContents({
     id: "dsb-3",
     file_name: "clinic.dsb",
+    status: "success",
+    byte_size: 800,
     payload: gzipJson({
       files: {
         included: [{

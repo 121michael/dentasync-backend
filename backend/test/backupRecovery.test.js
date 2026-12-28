@@ -264,6 +264,20 @@ function createMemoryDb(options = {}) {
       }
       return { rows: row ? [clone(row)] : [] };
     }
+    if (text.includes("fail interrupted backup jobs")) {
+      const message = params[0];
+      const updated = [];
+      for (const row of backups) {
+        if (row.status !== "in_progress") continue;
+        row.status = "failed";
+        row.pipeline_status = "failed";
+        const existing = String(row.error_detail || "").trim();
+        row.error_detail = existing || message;
+        row.finished_at = row.finished_at || new Date().toISOString();
+        updated.push({ id: row.id });
+      }
+      return { rows: updated, rowCount: updated.length };
+    }
     if (text.includes("UPDATE admin_portal_backups") && text.includes("status = 'failed'")) {
       const row = backups.find((item) => item.id === params[0]);
       if (row) {
@@ -552,11 +566,62 @@ test("an interrupted older job does not disable a new backup", async () => {
   assert.equal(overview.activeJob, false);
   assert.equal(overview.status, "success");
   assert.equal(overview.capabilities.applicationSnapshot.available, true);
-  assert.equal(overview.backups.find((item) => item.id === "stuck-job").interrupted, true);
+  const stuck = overview.backups.find((item) => item.id === "stuck-job");
+  assert.equal(stuck.status, "failed");
+  assert.match(stuck.errorDetail, /stopped before the archive was stored/i);
   assert.match(overview.historicalFailure.message, /older failed backup/i);
-  assert.match(overview.historicalFailure.errorDetail, /secrets/);
+  assert.match(overview.historicalFailure.errorDetail, /stopped before the archive was stored/i);
   const created = await service.createBackup({ type: "manual", actor: { id: "admin-1" } });
   assert.equal(created.status, "success");
+});
+
+test("failInterruptedJobs leaves a live in-progress backup alone when advisory lock is held", async () => {
+  const db = createMemoryDb();
+  db.backups.unshift({
+    id: "live-job",
+    status: "in_progress",
+    pipeline_status: "verifying",
+    backup_type: "manual",
+    file_name: "live.dsb",
+    byte_size: 0,
+    created_at: new Date().toISOString(),
+    error_detail: null,
+  });
+  await db.query("SELECT pg_try_advisory_lock($1) AS locked", [87412001]);
+  const service = createBackupRecoveryService({
+    db,
+    env: { BACKUP_SKIP_PG_DUMP: "true" },
+    notifyAdmin: async () => 0,
+  });
+  const result = await service.failInterruptedJobs();
+  assert.equal(result.updated, 0);
+  assert.equal(db.backups.find((item) => item.id === "live-job").status, "in_progress");
+});
+
+test("describeBackupContents on an in_progress 0-byte row does not throw", async () => {
+  const db = createMemoryDb();
+  db.backups.unshift({
+    id: "stuck-contents",
+    status: "in_progress",
+    pipeline_status: "verifying",
+    backup_type: "manual",
+    file_name: "stuck.dsb",
+    byte_size: 0,
+    payload: Buffer.alloc(0),
+    created_at: "2026-12-28T00:00:00.000Z",
+    error_detail: null,
+  });
+  const service = createBackupRecoveryService({
+    db,
+    env: { BACKUP_SKIP_PG_DUMP: "true" },
+    notifyAdmin: async () => 0,
+  });
+  const contents = await service.describeBackupContents("stuck-contents");
+  assert.equal(contents.unfinished, true);
+  assert.equal(contents.format, "unknown");
+  assert.deepEqual(contents.files, []);
+  assert.deepEqual(contents.categories, []);
+  assert.match(contents.limitation, /still running/i);
 });
 
 test("create backup redacts a leaked env secret instead of storing it", async () => {

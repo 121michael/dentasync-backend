@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { buildBackupContents, gzipJson } = require("../services/backupRecovery");
+const { buildBackupContents, createBackupRecoveryService, gzipJson } = require("../services/backupRecovery");
 
 test("dump contents come from the stored manifest, not live counts", () => {
   const contents = buildBackupContents({
@@ -65,8 +65,49 @@ test("unreadable backup reports unverified counts", () => {
     id: "bad-1",
     file_name: "clinic.dsb",
     table_names: ["users"],
+    status: "success",
+    byte_size: 12,
     payload: Buffer.from("not-a-backup"),
   });
   assert.equal(contents.countsSource, "unavailable");
   assert.match(contents.limitation, /could not be verified/);
+});
+
+test("describeBackupContents on an in_progress 0-byte row returns unfinished and does not throw", async () => {
+  const row = {
+    id: "stuck-1",
+    status: "in_progress",
+    pipeline_status: "verifying",
+    file_name: "stuck.dsb",
+    byte_size: 0,
+    payload: Buffer.alloc(0),
+    created_at: "2026-12-28T00:00:00.000Z",
+  };
+  const direct = buildBackupContents(row);
+  assert.equal(direct.unfinished, true);
+  assert.equal(direct.format, "unknown");
+  assert.deepEqual(direct.files, []);
+  assert.deepEqual(direct.categories, []);
+  assert.match(direct.limitation, /still running/i);
+
+  const db = {
+    async query(sql, params = []) {
+      const text = String(sql);
+      if (text.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
+      if (text.includes("pg_advisory_unlock")) return { rows: [] };
+      if (text.includes("FROM admin_portal_backups WHERE id")) {
+        return { rows: String(params[0]) === row.id ? [row] : [] };
+      }
+      throw new Error(`Unexpected test query: ${text}`);
+    },
+  };
+  const service = createBackupRecoveryService({
+    db,
+    env: { BACKUP_SKIP_PG_DUMP: "true" },
+    notifyAdmin: async () => 0,
+  });
+  const contents = await service.describeBackupContents(row.id);
+  assert.equal(contents.unfinished, true);
+  assert.equal(contents.format, "unknown");
+  assert.match(contents.limitation, /still running/i);
 });

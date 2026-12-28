@@ -81,6 +81,13 @@ function recoveryLabel(backup) {
   return null;
 }
 
+function neverFinishedBackup(backup) {
+  return (
+    backup?.status === "failed" &&
+    /stopped before the archive was stored/i.test(String(backup?.errorDetail || ""))
+  );
+}
+
 export function AdminBackupPage() {
   const { pushToast, confirm } = useAdminUi();
   const [data, setData] = useState(null);
@@ -658,6 +665,8 @@ export function AdminBackupPage() {
                     <td>
                       {backup.interrupted ? (
                         <span className="admin-status admin-status--interrupted">Interrupted older job</span>
+                      ) : neverFinishedBackup(backup) ? (
+                        <span className="admin-status admin-status--interrupted">Never finished</span>
                       ) : recoveryLabel(backup) ? (
                         <span className="admin-status">{recoveryLabel(backup)}</span>
                       ) : (
@@ -851,7 +860,18 @@ export function AdminBackupPage() {
         <AdminModal title="Backup contents" onClose={() => setContents(null)} wide>
           {contents.loading ? <LoadingState label="Reading this backup…" /> : null}
           {contentsError ? <ErrorState message={contentsError} /> : null}
-          {!contents.loading ? (
+          {!contents.loading && contents.unfinished && !contentsError ? (
+            <div className="admin-backup-callout" role="status">
+              <span className="admin-backup-callout__icon" aria-hidden="true">
+                <AlertTriangle size={18} />
+              </span>
+              <div>
+                <strong>No archive to inspect</strong>
+                <p>{contents.limitation}</p>
+              </div>
+            </div>
+          ) : null}
+          {!contents.loading && !contents.unfinished ? (
             <>
               <dl className="admin-backup-meta">
                 <div><dt>Backup ID</dt><dd>{contents.backupId}</dd></div>
