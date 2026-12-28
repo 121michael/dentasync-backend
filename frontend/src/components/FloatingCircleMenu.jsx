@@ -1,5 +1,6 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
+import { X } from "lucide-react";
 
 function MenuEntry({ item, open, onNavigate, index }) {
   const Icon = item.icon;
@@ -52,6 +53,7 @@ export function FloatingCircleMenu({ groups, items, onNavigate, hidden = false }
   const location = useLocation();
   const [open, setOpen] = useState(false);
   const panelId = useId();
+  const closeButtonRef = useRef(null);
   const sections = groups?.length
     ? groups
     : items?.length
@@ -69,6 +71,7 @@ export function FloatingCircleMenu({ groups, items, onNavigate, hidden = false }
     }
     document.body.classList.add("fab-menu-open");
     window.addEventListener("keydown", onKey);
+    closeButtonRef.current?.focus();
     return () => {
       document.body.classList.remove("fab-menu-open");
       window.removeEventListener("keydown", onKey);
@@ -91,20 +94,36 @@ export function FloatingCircleMenu({ groups, items, onNavigate, hidden = false }
   return (
     <div className={`fab-menu${open ? " is-open" : ""}${hidden ? " is-hidden" : ""}`}>
       {open ? (
-        <div
+        <button
+          type="button"
           className="fab-menu__scrim"
           onClick={closeMenu}
-          aria-hidden="true"
+          aria-label="Close menu"
         />
       ) : null}
 
       <nav
         className="fab-menu__panel"
         id={panelId}
+        role="dialog"
+        aria-modal={open ? "true" : undefined}
         aria-label="Navigation menu"
         aria-hidden={!open}
         onClick={(event) => event.stopPropagation()}
       >
+        <div className="fab-menu__panel-header">
+          <p className="fab-menu__panel-title">Menu</p>
+          <button
+            ref={closeButtonRef}
+            type="button"
+            className="fab-menu__close"
+            onClick={closeMenu}
+            tabIndex={open ? 0 : -1}
+            aria-label="Close menu"
+          >
+            <X size={20} aria-hidden="true" />
+          </button>
+        </div>
         <div className="fab-menu__panel-inner">
           {sections.map((section) => (
             <div key={section.id || section.label || "menu"} className="fab-menu__group">

@@ -5843,7 +5843,7 @@ body:has(.fab-menu.is-open) .patient-assistant__panel {
   .portal-menu-button {
     display: none;
   }
-  .portal-header { min-height: 66px; padding: .75rem .85rem; gap: .5rem; }
+  .portal-header { min-height: 66px; padding: .75rem .85rem; gap: .5rem; align-items: flex-start; }
   .portal-header__date {
     min-width: 0;
     flex: 1 1 auto;
@@ -5852,9 +5852,11 @@ body:has(.fab-menu.is-open) .patient-assistant__panel {
   .portal-header__date > span:last-child {
     display: block;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow: visible;
+    text-overflow: unset;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
   }
   .portal-header__actions { flex: 0 0 auto; gap: .4rem; }
   .portal-content { padding: 1.1rem 1rem 6rem; }
@@ -13656,6 +13658,46 @@ body.is-queue-display .fab-menu {
   transform: translateX(-50%) translateY(0) scale(1);
 }
 
+.fab-menu__panel-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 0.72rem 0.72rem 0.35rem;
+}
+
+.fab-menu__panel-title {
+  margin: 0;
+  color: var(--amethyst-800);
+  font-size: 0.78rem;
+  font-weight: 850;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.fab-menu__close {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--amethyst-800);
+  background: var(--surface-solid);
+  cursor: pointer;
+}
+
+.fab-menu__close:focus-visible {
+  outline: 2px solid var(--amethyst-500, #7c3aed);
+  outline-offset: 2px;
+}
+
 .fab-menu__panel-inner {
   display: grid;
   gap: 0.78rem;
@@ -13935,32 +13977,68 @@ body.is-queue-display .fab-menu {
     overflow: hidden;
   }
 
-  .fab-menu__panel,
-  .fab-menu.is-open .fab-menu__panel {
-    position: fixed;
-    display: flex;
-    flex-direction: column;
-    top: auto;
-    right: max(0.75rem, env(safe-area-inset-right, 0px));
-    bottom: calc(0.85rem + var(--fab-size, 66px) + 0.85rem + env(safe-area-inset-bottom, 0px));
-    left: max(0.75rem, env(safe-area-inset-left, 0px));
+  .role-bottom-dock:has(.fab-menu.is-open) {
+    inset: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 80;
+    align-items: stretch;
+    justify-content: flex-end;
     width: auto;
-    max-width: none;
-    max-height: calc(100vh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - var(--fab-size, 66px) - 2.4rem);
-    max-height: calc(
-      100dvh
-      - env(safe-area-inset-top, 0px)
-      - env(safe-area-inset-bottom, 0px)
-      - var(--fab-size, 66px)
-      - 2.4rem
-    );
-    overflow: visible;
-    transform: translateY(12px) scale(0.98);
-    transform-origin: bottom center;
+    height: 100dvh;
+    max-height: 100dvh;
+    pointer-events: none;
+  }
+
+  .fab-menu.is-open {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: stretch;
+    justify-content: flex-end;
+    width: min(85vw, 360px);
+    max-width: 360px;
+    height: 100%;
+    margin-left: auto;
+    isolation: auto;
+    pointer-events: none;
+  }
+
+  .fab-menu.is-open .fab-menu__scrim {
+    pointer-events: auto;
+  }
+
+  .fab-menu.is-open .fab-menu__button {
+    display: none;
   }
 
   .fab-menu.is-open .fab-menu__panel {
-    transform: translateY(0) scale(1);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    left: auto;
+    width: 100%;
+    max-width: 100%;
+    height: 100%;
+    max-height: 100%;
+    margin: 0;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    overflow: hidden;
+    border-radius: 22px 0 0 22px;
+    transform: none;
+    transform-origin: center right;
+    pointer-events: auto;
+  }
+
+  .fab-menu__panel::after {
+    display: none;
   }
 
   .fab-menu__panel-inner {
@@ -13970,17 +14048,24 @@ body.is-queue-display .fab-menu {
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding-bottom: 0.9rem;
+    padding-bottom: calc(0.9rem + env(safe-area-inset-bottom, 0px));
   }
 
   .fab-menu__item {
     min-height: 44px;
   }
 
+  .fab-menu__item span:nth-child(2) {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: unset;
+    overflow-wrap: anywhere;
+  }
+
   .portal-shell {
     padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
     padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
-    padding-right: max(4.85rem, calc(4.15rem + env(safe-area-inset-right, 0px)));
+    padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
     min-width: 0;
     overflow-x: hidden;
   }
@@ -18781,5 +18866,38 @@ html[data-theme="dark"] .appointment-history-card__more summary,
   .admin-header__title-block h1,
   .staff-header__title-block h1 {
     font-size: 1.05rem;
+  }
+}
+
+@media (max-width: 430px) {
+  .next-visit-card,
+  .next-visit-card__content,
+  .patient-queue-ticket,
+  .dashboard-welcome,
+  .dashboard-updates-card,
+  .quick-actions-card {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .next-visit-card .eyebrow,
+  .next-visit-card h2,
+  .next-visit-card__details span {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .next-visit-card__details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dashboard-welcome h1 {
+    overflow-wrap: anywhere;
+  }
+
+  .portal-header__actions .icon-button,
+  .portal-header__actions .avatar-button {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
