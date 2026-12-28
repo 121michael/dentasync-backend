@@ -8,6 +8,51 @@ const branchAccess = require("./branchAccess");
 const rfidScanErrors = require("./rfidScanErrors");
 const { safeRollback, logCheckInFailure, checkInFailureResponse } = require("./postgresTxn");
 const { safeRecalculateQueueWaitEstimates } = require("./queueWaitPrediction");
+const clinicSchedule = require("./clinicSchedule");
+
+// Public booking stays on the clinic schedule. RFID check-in is separate:
+// accepted from 9:00 AM through 12:29 AM, and rejected from 12:30 AM until 9:00 AM.
+const RFID_AFTER_MIDNIGHT_CLOSE = "00:30";
+const RFID_SAME_DAY_CLOSE = "24:00";
+const RFID_MORNING_RESUME = "09:00";
+
+function clinicTimeZone() {
+  return process.env.CLINIC_TIMEZONE || "Asia/Manila";
+}
+
+function clinicClockHm(now = new Date(), timeZone = clinicTimeZone()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const hour = parts.find((part) => part.type === "hour")?.value || "00";
+  const minute = parts.find((part) => part.type === "minute")?.value || "00";
+  return `${hour}:${minute}`;
+}
+
+function rfidAcceptanceClose(now = new Date(), timeZone = clinicTimeZone()) {
+  const mins = clinicSchedule.toMinutes(clinicClockHm(now, timeZone));
+  const lateClose = clinicSchedule.toMinutes(RFID_AFTER_MIDNIGHT_CLOSE);
+  if (mins != null && lateClose != null && mins < lateClose) return RFID_AFTER_MIDNIGHT_CLOSE;
+  return RFID_SAME_DAY_CLOSE;
+}
+
+// 12:29 AM is accepted. 12:30 AM is not. 8:59 AM is not. 9:00 AM is.
+function rfidCheckInAcceptsAt(now = new Date(), timeZone = clinicTimeZone()) {
+  const mins = clinicSchedule.toMinutes(clinicClockHm(now, timeZone));
+  if (mins == null) return false;
+  const lateClose = clinicSchedule.toMinutes(RFID_AFTER_MIDNIGHT_CLOSE);
+  const resume = clinicSchedule.toMinutes(RFID_MORNING_RESUME);
+  if (mins < lateClose) return true;
+  if (mins < resume) return false;
+  return true;
+}
+
+function rfidWalkInHours(hours, acceptanceClose = RFID_SAME_DAY_CLOSE) {
+  return clinicSchedule.applyAcceptanceClose(hours, acceptanceClose);
+}
 
 function resolvedDeviceSecret(env = process.env) {
   return String(env.RFID_DEVICE_SECRET || "").trim();
@@ -109,10 +154,19 @@ async function resolveReaderBranchId(client, reader) {
 // The reader firmware does not send a branch. The authorized clinic_rfid_readers
 // row supplies the branch. A request body cannot choose a different branch.
 // Reader and card assignment are evaluated before appointment or walk-in slots.
-async function checkInByRfidTag(db, { rfidTag, notifyClinicStaff, notifyClinicDentists }) {
+async function checkInByRfidTag(db, { rfidTag, notifyClinicStaff, notifyClinicDentists, now = new Date() }) {
   const tag = staffCheckIn.normalizeRfidTag(rfidTag);
   if (!tag) {
     return { ok: false, status: 400, message: "Tap a patient RFID card on the reader to check in." };
+  }
+  if (!rfidCheckInAcceptsAt(now)) {
+    return failScan({
+      tag,
+      branchId: null,
+      status: 409,
+      message: rfidScanErrors.RFID_CHECK_IN_CLOSED_MESSAGE,
+      errorCode: rfidScanErrors.RFID_ERROR_CODES.CHECK_IN_CLOSED,
+    });
   }
 
   const client = await db.connect();
@@ -193,6 +247,8 @@ async function checkInByRfidTag(db, { rfidTag, notifyClinicStaff, notifyClinicDe
     const resolved = await staffCheckIn.resolveAppointmentForCheckIn(client, eligiblePatient, {
       allowWalkIn: true,
       branchId: readerBranchId,
+      acceptanceClose: rfidAcceptanceClose(now),
+      now,
     });
     if (!resolved.appointment) {
       let diagnosis = null;
@@ -281,6 +337,13 @@ async function checkInByRfidTag(db, { rfidTag, notifyClinicStaff, notifyClinicDe
 }
 
 module.exports = {
+  RFID_AFTER_MIDNIGHT_CLOSE,
+  RFID_SAME_DAY_CLOSE,
+  RFID_MORNING_RESUME,
+  clinicClockHm,
+  rfidAcceptanceClose,
+  rfidCheckInAcceptsAt,
+  rfidWalkInHours,
   resolvedDeviceSecret,
   deviceSecretConfigured,
   deviceKeyMatches,

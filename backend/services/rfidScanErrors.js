@@ -8,6 +8,8 @@ const RFID_INACTIVE_MESSAGE = "This RFID card is assigned to an inactive patient
 const RFID_READER_UNCONFIGURED_MESSAGE = "RFID reader is not configured for a clinic branch.";
 const RFID_READER_DISABLED_MESSAGE = "RFID check-in is turned off for this clinic branch.";
 const RFID_READER_CONNECTION_MESSAGE = "RFID reader connection failed.";
+const RFID_CHECK_IN_CLOSED_MESSAGE =
+  "RFID check-in is closed. It opens at 9:00 AM and stays open until 12:30 AM.";
 
 const RFID_ERROR_CODES = {
   UNASSIGNED: "RFID_UNASSIGNED",
@@ -17,6 +19,7 @@ const RFID_ERROR_CODES = {
   READER_UNCONFIGURED: "RFID_READER_UNCONFIGURED",
   READER_DISABLED: "RFID_READER_DISABLED",
   READER_CONNECTION: "RFID_READER_CONNECTION",
+  CHECK_IN_CLOSED: "RFID_CHECK_IN_CLOSED",
 };
 
 function isInactivePatientStatus(patient) {
@@ -36,6 +39,7 @@ function classifyCheckInError(error) {
   }
   if (error.message === RFID_READER_UNCONFIGURED_MESSAGE) return RFID_ERROR_CODES.READER_UNCONFIGURED;
   if (error.message === RFID_READER_DISABLED_MESSAGE) return RFID_ERROR_CODES.READER_DISABLED;
+  if (error.message === RFID_CHECK_IN_CLOSED_MESSAGE) return RFID_ERROR_CODES.CHECK_IN_CLOSED;
   return null;
 }
 
@@ -56,6 +60,7 @@ module.exports = {
   RFID_READER_UNCONFIGURED_MESSAGE,
   RFID_READER_DISABLED_MESSAGE,
   RFID_READER_CONNECTION_MESSAGE,
+  RFID_CHECK_IN_CLOSED_MESSAGE,
   RFID_ERROR_CODES,
   isInactivePatientStatus,
   classifyCheckInError,
