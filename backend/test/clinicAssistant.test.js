@@ -297,6 +297,13 @@ test("own appointment questions are not treated as other-patient requests", () =
 test("loadClinicKnowledge overlays clinic schedule hours", async () => {
   const db = {
     async query(sql) {
+      const text = String(sql);
+      if (/^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT)\b/i.test(text.trim())) {
+        return { rows: [] };
+      }
+      if (text.includes("FROM clinic_branches")) {
+        return { rows: [] };
+      }
       if (sql.includes("setting_key = 'clinic'")) {
         return { rows: [{ setting_value: { ...DEFAULT_CLINIC } }] };
       }

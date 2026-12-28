@@ -26,6 +26,9 @@ function fakeDb({ clinic = null, schedule = null, days = [], missingTables = fal
       if (sql.includes("FROM clinic_schedule_days")) {
         return { rows: days };
       }
+      if (sql.includes("FROM clinic_branches")) {
+        return { rows: [] };
+      }
       throw new Error(`Unexpected query: ${sql}`);
     },
   };
@@ -55,7 +58,7 @@ test("public clinic info reflects the Admin clinic schedule, overrides, and save
   assert.deepEqual(info.hours.weekly.map((row) => [row.id, row.open, row.close]), [
     ["weekday", "08:30", "17:00"],
     ["weekend", "10:00", "15:00"],
-    ["holiday", "11:00", "16:00"],
+    ["holiday", "00:00", "24:00"],
   ]);
   assert.deepEqual(
     { date: info.hours.today.date, open: info.hours.today.open, close: info.hours.today.close, closed: info.hours.today.closed },
@@ -89,12 +92,12 @@ test("public clinic info never publishes placeholder contact details when the Ad
   const serialized = JSON.stringify(info);
   assert.equal(serialized.includes("8555"), false);
   assert.equal(serialized.includes(".example"), false);
-  assert.equal(info.hours.weekly[0].open, "09:00");
+  assert.equal(info.hours.weekly[0].open, "00:00");
 });
 
 test("public clinic info falls back to default hours when schedule tables are missing", async () => {
   const info = await buildPublicClinicInfo({ db: fakeDb({ missingTables: true }), services: [], now: NOW });
-  assert.equal(info.hours.weekly[0].open, "09:00");
+  assert.equal(info.hours.weekly[0].open, "00:00");
   assert.equal(info.hours.today.closed, false);
   assert.deepEqual(info.hours.exceptions, []);
   assert.deepEqual(info.locations, []);

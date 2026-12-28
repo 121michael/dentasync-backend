@@ -9,7 +9,7 @@ const rfidScanErrors = require("./rfidScanErrors");
 const { safeRollback, logCheckInFailure, checkInFailureResponse } = require("./postgresTxn");
 const { safeRecalculateQueueWaitEstimates } = require("./queueWaitPrediction");
 
-const RFID_CHECK_IN_CLOSE = "22:00";
+const RFID_CHECK_IN_CLOSE = "24:00";
 
 function clinicTimeZone() {
   return process.env.CLINIC_TIMEZONE || "Asia/Manila";
@@ -27,8 +27,8 @@ function clinicClockHm(now = new Date(), timeZone = clinicTimeZone()) {
   return `${hour}:${minute}`;
 }
 
-// The close instant is outside the window, matching slot generation
-// (`cursor + step <= end`). 21:59 is accepted. 22:00 and later are not.
+// Clock is HH:MM so hm < "24:00" is always true; 23:59 is accepted.
+// Closed dates still block via clinic_schedule_days mode closed.
 function rfidCheckInAcceptsAt(now = new Date(), timeZone = clinicTimeZone()) {
   return clinicClockHm(now, timeZone) < RFID_CHECK_IN_CLOSE;
 }

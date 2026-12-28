@@ -1,15 +1,19 @@
 "use strict";
 
+const fs = require("fs");
+const path = require("path");
+
 const DEFAULTS = {
-  weekdayOpen: "09:00",
-  weekdayClose: "16:00",
-  weekendOpen: "11:00",
-  weekendClose: "16:00",
-  holidayOpen: "11:00",
-  holidayClose: "16:00",
+  weekdayOpen: "00:00",
+  weekdayClose: "24:00",
+  weekendOpen: "00:00",
+  weekendClose: "24:00",
+  holidayOpen: "00:00",
+  holidayClose: "24:00",
   slotMinutes: 30,
 };
 const SLOT_CAPACITY = 2;
+const ALL_DAY_BOOKING_MIGRATION = path.join(__dirname, "..", "migrations", "071_all_day_booking_hours.sql");
 
 async function queryMaybeMissingColumn(db, sql, params) {
   let savepoint = false;
@@ -39,7 +43,9 @@ function isIsoDate(value) {
 
 function normalizeTime(value) {
   if (typeof value !== "string") return null;
-  const match = value.trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  const trimmed = value.trim();
+  if (trimmed === "24:00" || trimmed === "24:00:00") return "24:00";
+  const match = trimmed.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
   if (!match) return null;
   const hours = Number(match[1]);
   const minutes = Number(match[2]);
@@ -55,6 +61,7 @@ function weekdayIndex(isoDate) {
 function toMinutes(time) {
   const normalized = normalizeTime(time);
   if (!normalized) return null;
+  if (normalized === "24:00") return 24 * 60;
   const [hours, minutes] = normalized.split(":").map(Number);
   return hours * 60 + minutes;
 }
@@ -68,6 +75,7 @@ function fromMinutes(total) {
 function formatClock(time) {
   const normalized = normalizeTime(time);
   if (!normalized) return "";
+  if (normalized === "24:00") return "12:00 AM";
   const hours = Number(normalized.slice(0, 2));
   const minutes = normalized.slice(3);
   const suffix = hours >= 12 ? "PM" : "AM";
@@ -76,6 +84,9 @@ function formatClock(time) {
 }
 
 function formatHourRange(open, close) {
+  if (normalizeTime(open) === "00:00" && normalizeTime(close) === "24:00") {
+    return "Open 24 hours";
+  }
   const start = formatClock(open);
   const end = formatClock(close);
   if (!start || !end) return "Closed";
@@ -88,6 +99,7 @@ function clinicTodayYmd(now = new Date()) {
 
 function compactHours(open, close) {
   if (!open || !close) return "Closed";
+  if (open === "00:00" && close === "24:00") return "24h";
   const openHour = Number(open.slice(0, 2));
   const closeHour = Number(close.slice(0, 2));
   const openLabel = open.endsWith(":00") ? String(openHour) : `${openHour}:${open.slice(3)}`;
@@ -258,6 +270,12 @@ function datesInMonth(year, month) {
     dates.push(`${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`);
   }
   return dates;
+}
+
+async function applyAllDayBookingHours(db) {
+  const sql = fs.readFileSync(ALL_DAY_BOOKING_MIGRATION, "utf8");
+  await db.query(sql);
+  return { file: path.basename(ALL_DAY_BOOKING_MIGRATION) };
 }
 
 async function loadDefaults(db) {
@@ -643,7 +661,10 @@ async function summarizeOperatingHours(db, now = new Date()) {
   const weekday = formatHourRange(defaults.weekdayOpen, defaults.weekdayClose);
   const weekend = formatHourRange(defaults.weekendOpen, defaults.weekendClose);
   const holiday = formatHourRange(defaults.holidayOpen, defaults.holidayClose);
-  const weekLabel = `Monday–Friday ${weekday} · Saturday–Sunday ${weekend} · holidays ${holiday}`;
+  const weekLabel =
+    weekday === "Open 24 hours" && weekend === "Open 24 hours" && holiday === "Open 24 hours"
+      ? "Open 24 hours every day"
+      : `Monday–Friday ${weekday} · Saturday–Sunday ${weekend} · holidays ${holiday}`;
   const weekdayName = new Intl.DateTimeFormat("en-US", {
     weekday: "long",
     timeZone: process.env.CLINIC_TIMEZONE || "Asia/Manila",
@@ -678,6 +699,7 @@ module.exports = {
   slotPeriod,
   monthDateRange,
   datesInMonth,
+  applyAllDayBookingHours,
   loadDefaults,
   mainBranchId,
   listCalendarBranches,

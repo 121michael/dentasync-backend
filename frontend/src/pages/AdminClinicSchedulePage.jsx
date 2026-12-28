@@ -78,8 +78,8 @@ function AdminClinicCalendarPanel({ branchId, onBranchChange, onBranchLoaded, on
   const [form, setForm] = useState({
     mode: "default",
     isHoliday: false,
-    openTime: "09:00",
-    closeTime: "16:00",
+    openTime: "00:00",
+    closeTime: "24:00",
     applyRecurring: false,
   });
   const selectedBranch = data?.branch || dayDetail?.branch || null;
@@ -140,8 +140,8 @@ function AdminClinicCalendarPanel({ branchId, onBranchChange, onBranchLoaded, on
       setForm({
         mode: detail.saved?.mode || "default",
         isHoliday: Boolean(detail.saved?.isHoliday || detail.hours?.isHoliday),
-        openTime: detail.hours?.open || detail.defaults?.weekdayOpen || "09:00",
-        closeTime: detail.hours?.close || detail.defaults?.weekdayClose || "16:00",
+        openTime: detail.hours?.open || detail.defaults?.weekdayOpen || "00:00",
+        closeTime: detail.hours?.close || detail.defaults?.weekdayClose || "24:00",
         applyRecurring: false,
       });
     } catch (loadError) {
@@ -235,7 +235,7 @@ function AdminClinicCalendarPanel({ branchId, onBranchChange, onBranchLoaded, on
             <span className="eyebrow">Clinic Schedule</span>
             <h2>View Calendar</h2>
             <p>
-              Default hours are 9:00 AM–4:00 PM on weekdays and 11:00 AM–4:00 PM on weekends and holidays.
+              Default hours are open 24 hours every day. The last 30-minute booking start is 11:30 PM.
               Click a date to view, add, or edit that day for the selected branch only.
             </p>
             <ClinicBranchSelector
@@ -375,7 +375,7 @@ function AdminClinicCalendarPanel({ branchId, onBranchChange, onBranchLoaded, on
                     })
                   }
                 />
-                Holiday hours (11:00 AM–4:00 PM)
+                Holiday hours (open 24 hours)
               </label>
               <label>
                 <input

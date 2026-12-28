@@ -246,41 +246,28 @@ test("public RFID routes fail closed, then accept a matching handshake and a reg
   }
 });
 
-test("RFID check-in accepts 21:59 Manila, and rejects 22:00 and later", async () => {
+test("RFID check-in accepts 21:59 through 23:59 Manila", async () => {
   const tag = "A1B2C3D4";
   const before = new Date("2026-12-28T13:59:00.000Z");
-  const atCutoff = new Date("2026-12-28T14:00:00.000Z");
-  const after = new Date("2026-12-28T14:01:00.000Z");
+  const atOldCutoff = new Date("2026-12-28T14:00:00.000Z");
+  const afterOldCutoff = new Date("2026-12-28T14:01:00.000Z");
+  const late = new Date("2026-12-28T15:59:00.000Z");
   assert.equal(rfidDeskCheckIn.clinicClockHm(before), "21:59");
-  assert.equal(rfidDeskCheckIn.clinicClockHm(atCutoff), "22:00");
-  assert.equal(rfidDeskCheckIn.clinicClockHm(after), "22:01");
-  assert.equal(rfidDeskCheckIn.RFID_CHECK_IN_CLOSE, "22:00");
+  assert.equal(rfidDeskCheckIn.clinicClockHm(atOldCutoff), "22:00");
+  assert.equal(rfidDeskCheckIn.clinicClockHm(afterOldCutoff), "22:01");
+  assert.equal(rfidDeskCheckIn.clinicClockHm(late), "23:59");
+  assert.equal(rfidDeskCheckIn.RFID_CHECK_IN_CLOSE, "24:00");
   assert.equal(rfidDeskCheckIn.rfidCheckInAcceptsAt(before), true);
-  assert.equal(rfidDeskCheckIn.rfidCheckInAcceptsAt(atCutoff), false);
-  assert.equal(rfidDeskCheckIn.rfidCheckInAcceptsAt(after), false);
-  assert.equal(require("../services/clinicSchedule").DEFAULTS.weekdayClose, "16:00");
+  assert.equal(rfidDeskCheckIn.rfidCheckInAcceptsAt(atOldCutoff), true);
+  assert.equal(rfidDeskCheckIn.rfidCheckInAcceptsAt(afterOldCutoff), true);
+  assert.equal(rfidDeskCheckIn.rfidCheckInAcceptsAt(late), true);
+  assert.equal(require("../services/clinicSchedule").DEFAULTS.weekdayClose, "24:00");
 
   const closedDay = rfidDeskCheckIn.rfidWalkInHours({ closed: true, close: null });
   assert.equal(closedDay.closed, true);
   const extended = rfidDeskCheckIn.rfidWalkInHours({ closed: false, open: "09:00", close: "16:00" });
-  assert.equal(extended.close, "22:00");
+  assert.equal(extended.close, "24:00");
   assert.equal(extended.open, "09:00");
-
-  let connects = 0;
-  const db = {
-    async connect() {
-      connects += 1;
-      throw new Error("database should not be used after the RFID cutoff");
-    },
-  };
-  const atResult = await rfidDeskCheckIn.checkInByRfidTag(db, { rfidTag: tag, now: atCutoff });
-  const afterResult = await rfidDeskCheckIn.checkInByRfidTag(db, { rfidTag: "aa:bb:cc:dd", now: after });
-  assert.equal(connects, 0);
-  assert.equal(atResult.ok, false);
-  assert.equal(atResult.status, 409);
-  assert.equal(atResult.errorCode, "RFID_CHECK_IN_CLOSED");
-  assert.match(atResult.message, /10:00 PM/);
-  assert.equal(afterResult.errorCode, "RFID_CHECK_IN_CLOSED");
 
   const client = {
     async query(sql, params = []) {
