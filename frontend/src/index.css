@@ -4191,10 +4191,10 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   .dentist-patient-record-page .dentist-record-heading-actions .button {
     flex: 1 1 calc(50% - 0.3rem);
     min-width: 0;
-    min-height: 36px;
-    padding: 0.38rem 0.55rem;
+    min-height: 44px;
+    padding: 0.45rem 0.55rem;
     font-size: 0.72rem;
-    white-space: nowrap;
+    white-space: normal;
   }
 
   .dentist-patient-record {
@@ -6437,7 +6437,8 @@ body:has(.fab-menu.is-open) .patient-assistant__panel {
 .staff-status-bar span { color: var(--amethyst-700); }
 .staff-header__badge {
   display: inline-flex;
-  width: max-content;
+  width: auto;
+  max-width: 100%;
   padding: .28rem .55rem;
   border-radius: 999px;
   color: #fff;
@@ -6446,6 +6447,9 @@ body:has(.fab-menu.is-open) .patient-assistant__panel {
   font-weight: 850;
   letter-spacing: .08em;
   text-transform: uppercase;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 .staff-header__actions { display: flex; align-items: center; gap: .55rem; }
 .staff-header__role {
@@ -7729,7 +7733,8 @@ body.is-queue-display .staff-mobile-nav {
 .admin-header p { color: var(--text-muted); font-size: .75rem; font-weight: 600; }
 .admin-header__badge {
   display: inline-flex;
-  width: max-content;
+  width: auto;
+  max-width: 100%;
   padding: .28rem .55rem;
   border-radius: 999px;
   color: #fff;
@@ -7738,6 +7743,9 @@ body.is-queue-display .staff-mobile-nav {
   font-weight: 850;
   letter-spacing: .08em;
   text-transform: uppercase;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 .admin-header__actions { display: flex; align-items: center; gap: .55rem; }
 .admin-header__role {
@@ -9727,11 +9735,12 @@ body.is-queue-display .staff-mobile-nav {
   background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(16px);
 }
-.dentist-header > div { display: grid; gap: .17rem; }
-.dentist-header p { color: var(--text-muted); font-size: .75rem; font-weight: 600; }
+.dentist-header p { color: var(--text-muted); font-size: .75rem; font-weight: 600; overflow-wrap: anywhere; }
+.dentist-header > div { display: grid; gap: .17rem; min-width: 0; flex: 1 1 auto; }
 .dentist-header__badge {
   display: inline-flex;
-  width: max-content;
+  width: auto;
+  max-width: 100%;
   padding: .28rem .55rem;
   border-radius: 999px;
   color: #fff;
@@ -9740,6 +9749,9 @@ body.is-queue-display .staff-mobile-nav {
   font-weight: 850;
   letter-spacing: .08em;
   text-transform: uppercase;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 .dentist-header__actions { display: flex; align-items: center; gap: .55rem; }
 
@@ -18479,5 +18491,295 @@ html[data-theme="dark"] .appointment-history-card__more summary,
   .admin-table td,
   .treatment-record__table td {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Phone fit: keep shells, headers, forms, and tables inside 320–430px viewports. */
+@media (max-width: 980px) {
+  .admin-menu-button,
+  .dentist-menu-button,
+  .staff-menu-button {
+    display: grid;
+    flex: 0 0 auto;
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    place-items: center;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    color: var(--amethyst-800);
+    background: var(--surface-solid);
+    cursor: pointer;
+  }
+
+  .admin-menu-button:focus-visible,
+  .dentist-menu-button:focus-visible,
+  .staff-menu-button:focus-visible {
+    outline: 2px solid var(--amethyst-500, #7c3aed);
+    outline-offset: 2px;
+  }
+
+  .admin-sidebar__close,
+  .dentist-sidebar__close,
+  .staff-sidebar__close {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .admin-shell,
+  .dentist-shell,
+  .staff-shell,
+  .admin-main,
+  .dentist-main,
+  .staff-main,
+  .admin-content,
+  .dentist-content,
+  .staff-content {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .admin-header,
+  .dentist-header,
+  .staff-header {
+    min-width: 0;
+    align-items: flex-start;
+  }
+
+  .admin-header__title-block h1,
+  .staff-header__title-block h1 {
+    overflow-wrap: anywhere;
+  }
+
+  .admin-header label,
+  .dentist-header label,
+  .staff-header label {
+    display: grid;
+    gap: 0.2rem;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 0.72rem;
+    font-weight: 700;
+  }
+
+  .admin-header select,
+  .dentist-header select,
+  .staff-header select {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 760px) {
+  .admin-table-wrap,
+  .dentist-table-wrap,
+  .staff-table-wrap {
+    margin-inline: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .admin-backup-page .admin-heading-actions .button,
+  .admin-backup-page .admin-row-actions .button {
+    min-height: 44px;
+  }
+
+  .prescription-search {
+    flex-wrap: wrap;
+  }
+
+  .prescription-search .button {
+    flex: 1 1 100%;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .field,
+  .field label,
+  .glass-card,
+  .admin-panel,
+  .staff-panel,
+  .dentist-panel {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .field input,
+  .field select,
+  .field textarea {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+}
+
+@media (max-width: 430px) {
+  .auth-page,
+  .landing,
+  .landing-hero {
+    overflow-x: clip;
+  }
+
+  .auth-page__glow {
+    max-width: 100%;
+  }
+
+  .landing-header__bar {
+    gap: 0.4rem;
+  }
+
+  .landing-header__cta,
+  .landing-header__signin {
+    min-height: 44px;
+    white-space: nowrap;
+  }
+
+  .landing-header__cta {
+    padding: 0 0.7rem;
+  }
+
+  .landing-header__toggle {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .staff-table-wrap,
+  .dentist-table-wrap,
+  .admin-table-wrap,
+  .treatment-record__table-wrap {
+    overflow-x: clip;
+  }
+
+  .staff-table tbody tr,
+  .dentist-table tbody tr,
+  .admin-table tbody tr,
+  .treatment-record__table tbody tr {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .admin-header,
+  .dentist-header,
+  .staff-header {
+    flex-wrap: wrap;
+    gap: 0.55rem;
+    padding: 0.75rem 0.85rem;
+  }
+
+  .admin-header__actions,
+  .dentist-header__actions,
+  .staff-header__actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-left: 0;
+    gap: 0.45rem;
+  }
+
+  .admin-header__actions > .button,
+  .staff-header__actions > .button {
+    flex: 1 1 100%;
+    justify-content: center;
+    min-height: 44px;
+    white-space: normal;
+  }
+
+  .admin-content,
+  .dentist-content,
+  .staff-content {
+    padding-inline: 0.85rem;
+  }
+
+  .admin-backup-retention,
+  .admin-backup-settings,
+  .field-grid,
+  .field-grid--two,
+  .field-grid--three,
+  .schedule-fields,
+  .field-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-backup-table,
+  .admin-table,
+  .dentist-table,
+  .staff-table {
+    min-width: 0;
+  }
+
+  .admin-modal,
+  .dentist-modal,
+  .staff-modal,
+  .modal,
+  .dialog {
+    width: min(100%, calc(100% - 0.5rem));
+    max-width: calc(100dvw - 1rem);
+    max-height: min(92dvh, calc(100dvh - env(safe-area-inset-bottom, 0px) - 0.75rem));
+  }
+
+  .section-heading,
+  .admin-panel__heading,
+  .staff-panel__heading {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .button {
+    max-width: 100%;
+  }
+
+  .muted,
+  .status-message,
+  .admin-backup-action-note,
+  .admin-backup-footnote,
+  .dentist-request-access__error {
+    overflow-wrap: anywhere;
+  }
+
+  .admin-user-summary strong,
+  .dentist-user-summary strong,
+  .staff-user-summary strong {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: unset;
+    overflow-wrap: anywhere;
+  }
+
+  .admin-backup-check input {
+    width: 1.25rem;
+    min-width: 1.25rem;
+    height: 1.25rem;
+  }
+
+  .assistant-suggestion {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 360px) {
+  .staff-stat-grid,
+  .metrics-grid,
+  .admin-stat-grid:not(.admin-stat-grid--floor),
+  .dentist-stat-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dentist-patient-record-page .dentist-record-heading-actions .button {
+    flex: 1 1 100%;
+  }
+
+  .admin-header__title-block h1,
+  .staff-header__title-block h1 {
+    font-size: 1.05rem;
   }
 }
