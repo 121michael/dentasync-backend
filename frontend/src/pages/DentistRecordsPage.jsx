@@ -1258,7 +1258,9 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
   const toothRequired = procedureRequiresTooth(treatmentForm.name);
 
   function toggleUploadedFiles() {
-    setRecordSection("clinical");
+    setRecordSection((current) =>
+      current === "documents" || current === "xrays" ? current : "clinical"
+    );
     setFilesOpen((open) => {
       const next = !open;
       if (next) {
@@ -1511,7 +1513,12 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
             </p>
             <PatientRecordSectionSelect
               value={recordSection}
-              onChange={setRecordSection}
+              onChange={(section) => {
+                setRecordSection(section);
+                if (section === "documents" || section === "xrays") {
+                  setFilesOpen(true);
+                }
+              }}
               options={recordMenu}
             />
             <div className="dentist-record-identity__actions">
@@ -1525,36 +1532,36 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                 </button>
               ) : null}
               {recordSection === "clinical" ? (
-                <>
-                  <button
-                    type="button"
-                    className={`button ${treatmentFormOpen && !editingTreatmentId ? "button--secondary" : "button--primary"}`}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      if (treatmentFormOpen && !editingTreatmentId) closeTreatmentForm();
-                      else openAddTreatment();
-                    }}
-                  >
-                    {treatmentFormOpen && !editingTreatmentId ? (
-                      "Close Treatment Form"
-                    ) : (
-                      <>
-                        <Plus size={16} /> Add Treatment
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    className={`button ${filesOpen ? "button--primary" : "button--secondary"}`}
-                    aria-expanded={filesOpen}
-                    onClick={toggleUploadedFiles}
-                  >
-                    <FolderOpen size={16} /> Dental Documents
-                    {medicalDocuments.length ? (
-                      <span className="uploaded-files-count">{medicalDocuments.length}</span>
-                    ) : null}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  className={`button ${treatmentFormOpen && !editingTreatmentId ? "button--secondary" : "button--primary"}`}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    if (treatmentFormOpen && !editingTreatmentId) closeTreatmentForm();
+                    else openAddTreatment();
+                  }}
+                >
+                  {treatmentFormOpen && !editingTreatmentId ? (
+                    "Close Treatment Form"
+                  ) : (
+                    <>
+                      <Plus size={16} /> Add Treatment
+                    </>
+                  )}
+                </button>
+              ) : null}
+              {recordSection === "clinical" || recordSection === "documents" || recordSection === "xrays" ? (
+                <button
+                  type="button"
+                  className={`button ${filesOpen ? "button--primary" : "button--secondary"}`}
+                  aria-expanded={filesOpen}
+                  onClick={toggleUploadedFiles}
+                >
+                  <FolderOpen size={16} /> Dental Documents
+                  {medicalDocuments.length ? (
+                    <span className="uploaded-files-count">{medicalDocuments.length}</span>
+                  ) : null}
+                </button>
               ) : null}
               {recordSection === "personal" && !isProfileLocked(detail.patient) ? (
                 <button type="button" className="button button--secondary" onClick={openAgeSexEditor}>
@@ -1596,7 +1603,12 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                     key={item.id}
                     type="button"
                     className="profile-menu__item"
-                    onClick={() => setRecordSection(item.id)}
+                    onClick={() => {
+                      setRecordSection(item.id);
+                      if (item.id === "documents" || item.id === "xrays") {
+                        setFilesOpen(true);
+                      }
+                    }}
                   >
                     <span className="profile-menu__icon" aria-hidden="true">
                       <Icon size={18} />
@@ -1669,7 +1681,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
           </section>
           ) : null}
 
-          {recordSection === "clinical" || recordSection === "documents" || recordSection === "xrays" ? (
+          {recordSection === "clinical" ? (
           <section className="glass-card profile-section">
             <div className="card-heading">
               <div>
@@ -2258,7 +2270,10 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
               )}
             </div>
           </section>
+          </>
+          ) : null}
 
+          {recordSection === "clinical" || recordSection === "documents" || recordSection === "xrays" ? (
           <section
             ref={filesSectionRef}
             className={`glass-card clinical-docs dentist-medical-docs dentist-xray-section uploaded-files-folder ${
@@ -2460,6 +2475,9 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
               </p>
             )}
           </section>
+          ) : null}
+
+          {recordSection === "clinical" ? (
           <PrescriptionsPanel
             role={isStaff ? "staff" : "dentist"}
             patientId={detail.patient.id}
@@ -2472,7 +2490,6 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
               )
             }
           />
-          </>
           ) : null}
 
           {isStaff && (recordSection === "payments" || recordSection === "clinical") ? (
