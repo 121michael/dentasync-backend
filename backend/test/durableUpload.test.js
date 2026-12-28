@@ -6,7 +6,7 @@ const os = require("os");
 const path = require("path");
 const test = require("node:test");
 const blobs = require("../services/clinicUploadBlobs");
-const { buildBackupContents } = require("../services/backupRecovery");
+const { buildBackupContents, gzipJson } = require("../services/backupRecovery");
 
 test("upload is rejected when durable storage is unavailable", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ds-upload-"));
@@ -19,8 +19,10 @@ test("upload is rejected when durable storage is unavailable", async () => {
   );
 });
 
-test("contents mark archive files included only when checksum exists", () => {
-  const contents = buildBackupContents({
+test("contents mark a file included only when packed bytes match the checksum", () => {
+  const bytes = Buffer.from("xray-bytes");
+  const digest = require("crypto").createHash("sha256").update(bytes).digest("hex");
+  const checksumOnly = buildBackupContents({
     id: "dsb-1",
     file_name: "clinic.dsb",
     file_manifest: [
@@ -28,8 +30,44 @@ test("contents mark archive files included only when checksum exists", () => {
       { relativePath: "uploads/patient-portal/b.png", included: false, reason: "missing_referenced_file", recordId: "9" },
     ],
   });
-  assert.equal(contents.includedFileCount, 1);
-  assert.equal(contents.missingFileCount, 1);
-  assert.equal(contents.coverageStatus, "incomplete");
-  assert.equal(contents.missingFiles[0].reason, "missing_referenced_file");
+  assert.equal(checksumOnly.includedFileCount, 0);
+  assert.equal(checksumOnly.missingFileCount, 2);
+  assert.equal(checksumOnly.files[0].reason, "bytes_not_in_archive");
+
+  const verified = buildBackupContents({
+    id: "dsb-2",
+    file_name: "clinic.dsb",
+    payload: gzipJson({
+      files: {
+        included: [{
+          relativePath: "uploads/patient-portal/a.png",
+          included: true,
+          sha256: digest,
+          byteSize: bytes.length,
+          contentBase64: bytes.toString("base64"),
+        }],
+        omitted: [],
+      },
+    }),
+  });
+  assert.equal(verified.includedFileCount, 1);
+  assert.equal(verified.files[0].status, "included");
+
+  const mismatched = buildBackupContents({
+    id: "dsb-3",
+    file_name: "clinic.dsb",
+    payload: gzipJson({
+      files: {
+        included: [{
+          relativePath: "uploads/patient-portal/a.png",
+          included: true,
+          sha256: "deadbeef",
+          byteSize: bytes.length,
+          contentBase64: bytes.toString("base64"),
+        }],
+      },
+    }),
+  });
+  assert.equal(mismatched.includedFileCount, 0);
+  assert.equal(mismatched.files[0].reason, "checksum_mismatch");
 });

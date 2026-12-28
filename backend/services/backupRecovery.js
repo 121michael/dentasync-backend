@@ -304,17 +304,41 @@ function extractArchiveFile(row, fileName) {
   };
 }
 
+function verifyPackedBytes(file = {}) {
+  if (!file.contentBase64) {
+    return {
+      verified: false,
+      reason: file.reason || (file.sha256 ? "bytes_not_in_archive" : "missing_referenced_file"),
+      digest: null,
+      byteSize: null,
+    };
+  }
+  let buffer;
+  try {
+    buffer = Buffer.from(String(file.contentBase64), "base64");
+  } catch {
+    return { verified: false, reason: "unreadable_packed_file", digest: null, byteSize: null };
+  }
+  const digest = crypto.createHash("sha256").update(buffer).digest("hex");
+  if (file.sha256 && digest !== String(file.sha256).toLowerCase()) {
+    return { verified: false, reason: "checksum_mismatch", digest, byteSize: buffer.length };
+  }
+  if (file.byteSize != null && Number.isFinite(Number(file.byteSize)) && Number(file.byteSize) !== buffer.length) {
+    return { verified: false, reason: "size_mismatch", digest, byteSize: buffer.length };
+  }
+  return { verified: true, reason: null, digest, byteSize: buffer.length };
+}
+
 function safeFileEntry(file = {}) {
-  const hasBytes = Boolean(file.contentBase64 || file.sha256);
-  const missing = Boolean(file.reason) || file.included === false || !hasBytes;
+  const verified = verifyPackedBytes(file);
   return {
     fileName: file.relativePath || file.storedName || file.fileName || "unknown",
     fileType: fileKind(file.relativePath || file.storedName || file.fileName || ""),
-    byteSize: Number(file.byteSize || file.size || 0) || null,
-    status: missing ? "missing" : "included",
-    reason: file.reason || (missing ? "bytes_not_in_archive" : null),
+    byteSize: verified.byteSize || Number(file.byteSize || file.size || 0) || null,
+    status: verified.verified ? "included" : "missing",
+    reason: verified.reason,
     recordId: file.recordId || null,
-    previewAvailable: Boolean(file.contentBase64 || file.previewAvailable),
+    previewAvailable: Boolean(verified.verified && file.contentBase64),
   };
 }
 
@@ -356,23 +380,23 @@ function buildBackupContents(row = {}) {
     if (countsVerified) target.recordCount += count;
   }
 
-  const rawFiles = Array.isArray(row.file_manifest)
-    ? row.file_manifest
-    : Array.isArray(archivePayload?.files?.included)
-      ? [...archivePayload.files.included, ...(archivePayload.files.omitted || [])]
-      : [];
-  const previewable = new Set(
-    (archivePayload?.files?.included || [])
-      .filter((file) => file?.contentBase64)
-      .map((file) => file.relativePath || file.storedName)
-      .filter(Boolean)
-  );
-  const files = rawFiles
-    .filter((file) => file && file.kind !== "coverage")
-    .map((file) => ({
-      ...safeFileEntry(file),
-      previewAvailable: previewable.has(file.relativePath || file.storedName || file.fileName),
-    }));
+  const payloadFiles = [
+    ...(archivePayload?.files?.included || []),
+    ...(archivePayload?.files?.omitted || []),
+  ].filter((file) => file && file.kind !== "coverage");
+  const manifestFiles = Array.isArray(row.file_manifest)
+    ? row.file_manifest.filter((file) => file && file.kind !== "coverage")
+    : [];
+  const byPath = new Map();
+  for (const file of [...manifestFiles, ...payloadFiles]) {
+    const key = file.relativePath || file.storedName || file.fileName;
+    if (!key) continue;
+    byPath.set(key, { ...(byPath.get(key) || {}), ...file });
+  }
+  const rawFiles = byPath.size
+    ? [...byPath.values()]
+    : payloadFiles;
+  const files = rawFiles.map((file) => safeFileEntry(file));
   const missingFiles = files.filter((file) => file.status === "missing");
   const includedFiles = files.filter((file) => file.status === "included");
 

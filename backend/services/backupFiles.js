@@ -468,6 +468,7 @@ module.exports = {
   REFERENCE_QUERIES,
   collectUploadFiles,
   listReferencedUploads,
+  restoreUploadFiles,
   inventoryUploadRecovery,
   validatePackedRestoreManifest,
   stageRestoreUploadFiles,

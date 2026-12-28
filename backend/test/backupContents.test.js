@@ -26,9 +26,20 @@ test("dump contents come from the stored manifest, not live counts", () => {
 });
 
 test("dsb contents use archive payload counts and flag missing files", () => {
+  const bytes = Buffer.from("xray");
+  const digest = require("crypto").createHash("sha256").update(bytes).digest("hex");
   const payload = gzipJson({
     rowCounts: { clinic_patient_records: 1, queue_entries: 4 },
-    files: { included: [], omitted: [] },
+    files: {
+      included: [{
+        relativePath: "uploads/xray.png",
+        byteSize: bytes.length,
+        included: true,
+        sha256: digest,
+        contentBase64: bytes.toString("base64"),
+      }],
+      omitted: [],
+    },
   });
   const contents = buildBackupContents({
     id: "dsb-1",
@@ -37,7 +48,7 @@ test("dsb contents use archive payload counts and flag missing files", () => {
     table_names: ["clinic_patient_records", "queue_entries"],
     payload,
     file_manifest: [
-      { relativePath: "uploads/xray.png", byteSize: 100, included: true, sha256: "abc" },
+      { relativePath: "uploads/xray.png", byteSize: bytes.length, included: true, sha256: digest },
       { relativePath: "uploads/missing.pdf", byteSize: 0, reason: "missing_referenced_file" },
     ],
     status: "success",
@@ -45,8 +56,8 @@ test("dsb contents use archive payload counts and flag missing files", () => {
   assert.equal(contents.format, ".dsb");
   assert.equal(contents.includedFileCount, 1);
   assert.equal(contents.missingFileCount, 1);
-  assert.equal(contents.files[1].status, "missing");
-  assert.equal(contents.files[1].reason, "missing_referenced_file");
+  assert.equal(contents.files.find((file) => file.fileName.endsWith("missing.pdf")).status, "missing");
+  assert.equal(contents.files.find((file) => file.fileName.endsWith("missing.pdf")).reason, "missing_referenced_file");
 });
 
 test("unreadable backup reports unverified counts", () => {
