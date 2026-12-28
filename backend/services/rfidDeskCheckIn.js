@@ -9,6 +9,35 @@ const rfidScanErrors = require("./rfidScanErrors");
 const { safeRollback, logCheckInFailure, checkInFailureResponse } = require("./postgresTxn");
 const { safeRecalculateQueueWaitEstimates } = require("./queueWaitPrediction");
 
+const RFID_CHECK_IN_CLOSE = "22:00";
+
+function clinicTimeZone() {
+  return process.env.CLINIC_TIMEZONE || "Asia/Manila";
+}
+
+function clinicClockHm(now = new Date(), timeZone = clinicTimeZone()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const hour = parts.find((part) => part.type === "hour")?.value || "00";
+  const minute = parts.find((part) => part.type === "minute")?.value || "00";
+  return `${hour}:${minute}`;
+}
+
+// The close instant is outside the window, matching slot generation
+// (`cursor + step <= end`). 21:59 is accepted. 22:00 and later are not.
+function rfidCheckInAcceptsAt(now = new Date(), timeZone = clinicTimeZone()) {
+  return clinicClockHm(now, timeZone) < RFID_CHECK_IN_CLOSE;
+}
+
+function rfidWalkInHours(hours, acceptanceClose = RFID_CHECK_IN_CLOSE) {
+  if (!hours || hours.closed) return hours;
+  return { ...hours, close: acceptanceClose };
+}
+
 function resolvedDeviceSecret(env = process.env) {
   return String(env.RFID_DEVICE_SECRET || "").trim();
 }
@@ -109,10 +138,19 @@ async function resolveReaderBranchId(client, reader) {
 // The reader firmware does not send a branch. The authorized clinic_rfid_readers
 // row supplies the branch. A request body cannot choose a different branch.
 // Reader and card assignment are evaluated before appointment or walk-in slots.
-async function checkInByRfidTag(db, { rfidTag, notifyClinicStaff, notifyClinicDentists }) {
+async function checkInByRfidTag(db, { rfidTag, notifyClinicStaff, notifyClinicDentists, now = new Date() }) {
   const tag = staffCheckIn.normalizeRfidTag(rfidTag);
   if (!tag) {
     return { ok: false, status: 400, message: "Tap a patient RFID card on the reader to check in." };
+  }
+  if (!rfidCheckInAcceptsAt(now)) {
+    return failScan({
+      tag,
+      branchId: null,
+      status: 409,
+      message: rfidScanErrors.RFID_CHECK_IN_CLOSED_MESSAGE,
+      errorCode: rfidScanErrors.RFID_ERROR_CODES.CHECK_IN_CLOSED,
+    });
   }
 
   const client = await db.connect();
@@ -193,6 +231,8 @@ async function checkInByRfidTag(db, { rfidTag, notifyClinicStaff, notifyClinicDe
     const resolved = await staffCheckIn.resolveAppointmentForCheckIn(client, eligiblePatient, {
       allowWalkIn: true,
       branchId: readerBranchId,
+      acceptanceClose: RFID_CHECK_IN_CLOSE,
+      now,
     });
     if (!resolved.appointment) {
       let diagnosis = null;
@@ -281,6 +321,10 @@ async function checkInByRfidTag(db, { rfidTag, notifyClinicStaff, notifyClinicDe
 }
 
 module.exports = {
+  RFID_CHECK_IN_CLOSE,
+  clinicClockHm,
+  rfidCheckInAcceptsAt,
+  rfidWalkInHours,
   resolvedDeviceSecret,
   deviceSecretConfigured,
   deviceKeyMatches,
