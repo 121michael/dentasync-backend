@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  BadgeCheck,
   DatabaseBackup,
   Download,
   Eye,
+  FileSearch,
   Files,
+  FlaskConical,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -712,13 +715,45 @@ export function AdminBackupPage() {
             <span className="eyebrow">Recovery</span>
             <h2>Safe recovery</h2>
             <p>
-              Restore opens a staged workflow: validate, isolated test, then production approval. Production restore stays
-              blocked unless the server enables a supervised recovery window. Upload a previously downloaded .dsb without restoring it.
+              Restore opens a staged workflow: validate, isolated test, then production approval. Upload a previously
+              downloaded .dsb without restoring it.
             </p>
           </div>
         </div>
-        <label className="button button--secondary">
-          <Upload size={16} /> Upload backup
+        <div className="admin-backup-callout" role="status">
+          <span className="admin-backup-callout__icon" aria-hidden="true">
+            <ShieldCheck size={18} />
+          </span>
+          <div>
+            <strong>Production restore gate</strong>
+            <p>Production restore stays blocked unless the server enables a supervised recovery window.</p>
+          </div>
+        </div>
+        <ol className="admin-backup-flow">
+          <li>
+            <span className="admin-backup-flow__icon" aria-hidden="true">
+              <FileSearch size={18} />
+            </span>
+            <strong>Validate archive</strong>
+            <p>Checksum and format are checked before any restore path is offered.</p>
+          </li>
+          <li>
+            <span className="admin-backup-flow__icon" aria-hidden="true">
+              <FlaskConical size={18} />
+            </span>
+            <strong>Isolated test</strong>
+            <p>A non-production restore test runs without replacing live clinic data.</p>
+          </li>
+          <li>
+            <span className="admin-backup-flow__icon" aria-hidden="true">
+              <BadgeCheck size={18} />
+            </span>
+            <strong>Production approval</strong>
+            <p>Live restore stays gated until a supervised recovery window is enabled on the server.</p>
+          </li>
+        </ol>
+        <label className="button button--secondary admin-backup-upload">
+          <Upload size={16} aria-hidden="true" /> Upload backup
           <input type="file" accept=".dsb,.gz" hidden onChange={uploadBackup} disabled={jobRunning} />
         </label>
       </section>
@@ -731,34 +766,36 @@ export function AdminBackupPage() {
             <p>{data.settings?.scheduler}</p>
           </div>
         </div>
-        <div className="admin-backup-settings admin-backup-settings--wide">
-          <label>
+        <div className="admin-backup-settings">
+          <label className="field admin-backup-settings__schedule" htmlFor="backup-schedule">
             <span>Schedule policy</span>
-            <select value={schedule} onChange={(event) => setSchedule(event.target.value)}>
+            <select id="backup-schedule" value={schedule} onChange={(event) => setSchedule(event.target.value)}>
               <option value="manual">Manual only</option>
               <option value="automatic">Automatic (daily 2:00 AM Asia/Manila, weekly Sunday, monthly 1st)</option>
               <option value="daily">Daily while API is awake (legacy)</option>
               <option value="weekly">Weekly while API is awake (legacy)</option>
             </select>
           </label>
-          <label>
-            <span>Daily retention</span>
-            <input type="number" min="1" max="90" value={retentionDaily} onChange={(event) => setRetentionDaily(event.target.value)} />
-          </label>
-          <label>
-            <span>Weekly retention</span>
-            <input type="number" min="1" max="52" value={retentionWeekly} onChange={(event) => setRetentionWeekly(event.target.value)} />
-          </label>
-          <label>
-            <span>Monthly retention</span>
-            <input type="number" min="1" max="36" value={retentionMonthly} onChange={(event) => setRetentionMonthly(event.target.value)} />
-          </label>
-          <label>
-            <span>Manual retention</span>
-            <input type="number" min="1" max="50" value={retentionManual} onChange={(event) => setRetentionManual(event.target.value)} />
-          </label>
-          <label className="field field--check">
-            <input type="checkbox" checked={alertsEnabled} onChange={(event) => setAlertsEnabled(event.target.checked)} />
+          <div className="admin-backup-retention">
+            <label className="field" htmlFor="backup-retention-daily">
+              <span>Daily retention</span>
+              <input id="backup-retention-daily" type="number" min="1" max="90" value={retentionDaily} onChange={(event) => setRetentionDaily(event.target.value)} />
+            </label>
+            <label className="field" htmlFor="backup-retention-weekly">
+              <span>Weekly retention</span>
+              <input id="backup-retention-weekly" type="number" min="1" max="52" value={retentionWeekly} onChange={(event) => setRetentionWeekly(event.target.value)} />
+            </label>
+            <label className="field" htmlFor="backup-retention-monthly">
+              <span>Monthly retention</span>
+              <input id="backup-retention-monthly" type="number" min="1" max="36" value={retentionMonthly} onChange={(event) => setRetentionMonthly(event.target.value)} />
+            </label>
+            <label className="field" htmlFor="backup-retention-manual">
+              <span>Manual retention</span>
+              <input id="backup-retention-manual" type="number" min="1" max="50" value={retentionManual} onChange={(event) => setRetentionManual(event.target.value)} />
+            </label>
+          </div>
+          <label className="admin-backup-check" htmlFor="backup-alerts">
+            <input id="backup-alerts" type="checkbox" checked={alertsEnabled} onChange={(event) => setAlertsEnabled(event.target.checked)} />
             <span>Notify administrators of backup failures</span>
           </label>
           <button className="button button--primary" type="button" onClick={saveSettings} disabled={jobRunning}>
