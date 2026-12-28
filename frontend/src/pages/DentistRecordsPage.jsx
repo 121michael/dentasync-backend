@@ -1515,7 +1515,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
               value={recordSection}
               onChange={(section) => {
                 setRecordSection(section);
-                if (section === "documents" || section === "xrays") {
+                if (section === "clinical" || section === "documents" || section === "xrays") {
                   setFilesOpen(true);
                 }
               }}
@@ -1605,7 +1605,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                     className="profile-menu__item"
                     onClick={() => {
                       setRecordSection(item.id);
-                      if (item.id === "documents" || item.id === "xrays") {
+                      if (item.id === "clinical" || item.id === "documents" || item.id === "xrays") {
                         setFilesOpen(true);
                       }
                     }}
@@ -1698,6 +1698,210 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
               <FieldValue label="Current medications">{detail.patient.currentMedications?.trim()}</FieldValue>
               <FieldValue label="Dental concerns">{detail.patient.dentalConcerns?.trim()}</FieldValue>
             </div>
+          </section>
+          ) : null}
+
+          {recordSection === "clinical" || recordSection === "documents" || recordSection === "xrays" ? (
+          <section
+            ref={filesSectionRef}
+            className={`glass-card clinical-docs dentist-medical-docs dentist-xray-section uploaded-files-folder ${
+              filesOpen ? "is-open" : ""
+            }`}
+          >
+            <div className="dentist-xray-section__header uploaded-files-folder__heading">
+              <div className="dentist-xray-section__title">
+                <span className="dentist-xray-section__icon" aria-hidden="true">
+                  <FolderOpen size={20} />
+                </span>
+                <div>
+                  <span className="eyebrow">Clinical records</span>
+                  <h2>
+                    Dental Documents
+                    {medicalDocuments.length ? (
+                      <span className="uploaded-files-count" aria-label={`${medicalDocuments.length} uploaded files`}>
+                        {medicalDocuments.length}
+                      </span>
+                    ) : null}
+                  </h2>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="button button--secondary button--compact"
+                aria-expanded={filesOpen}
+                onClick={toggleUploadedFiles}
+              >
+                <FolderOpen size={16} /> {filesOpen ? "Hide files" : "Open folder"}
+              </button>
+            </div>
+            <p className="muted-copy dentist-xray-section__hint">{RETENTION_POLICY_NOTE}</p>
+            {filesOpen ? (
+              <>
+                <div className="dentist-xray-section__actions dentist-document-upload">
+                  <label className="field">
+                    <span>Document type</span>
+                    <select value={uploadCategory} onChange={(event) => setUploadCategory(event.target.value)}>
+                      {DENTAL_UPLOAD_CATEGORIES.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Notes (optional)</span>
+                    <input
+                      type="text"
+                      value={uploadNotes}
+                      onChange={(event) => setUploadNotes(event.target.value)}
+                      placeholder="Label or notes for this file"
+                    />
+                  </label>
+                  <input
+                    ref={xrayInputRef}
+                    type="file"
+                    accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
+                    hidden
+                    onChange={uploadXray}
+                  />
+                  <button
+                    type="button"
+                    className="button button--primary button--compact"
+                    disabled={xrayBusy}
+                    onClick={() => xrayInputRef.current?.click()}
+                  >
+                    <Upload size={16} aria-hidden="true" />
+                    {xrayBusy ? "Uploading…" : "Upload document"}
+                  </button>
+                </div>
+                {medicalDocuments.length ? (
+                  <div className="dental-docs-table-wrap">
+                    <table className="dental-docs-table">
+                      <thead>
+                        <tr>
+                          <th>File name</th>
+                          <th>Type</th>
+                          <th>Source</th>
+                          <th>Uploaded</th>
+                          <th>Retention review</th>
+                          <th>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {medicalDocuments.map((document) => (
+                          <tr key={document.id}>
+                            <td data-label="File name">
+                              <strong className="dental-docs-table__name" title={document.filename || document.name || "Uploaded file"}>{document.filename || document.name || "Uploaded file"}</strong>
+                            </td>
+                            <td data-label="Type"><span className="clinical-docs__type">{document.category || xrayFileType(document) || "Supporting Document"}</span></td>
+                            <td data-label="Source">{documentSourceBadge(document)}</td>
+                            <td data-label="Uploaded">{formatXrayUploaded(document)}</td>
+                            <td data-label="Retention review">
+                              <span className="clinical-docs__status">{document.retentionLabel || "Active"}</span>
+                              <p className="muted-copy dentist-xray-file__details">
+                                {document.retentionReviewAt
+                                  ? new Intl.DateTimeFormat("en-US", { dateStyle: "medium" }).format(
+                                      new Date(document.retentionReviewAt)
+                                    )
+                                  : "—"}
+                              </p>
+                            </td>
+                            <td data-label="Actions">
+                              <div className="dental-docs-actions">
+                                <button
+                                  type="button"
+                                  className="button button--primary button--compact"
+                                  onClick={() => viewDentalDocument(document)}
+                                >
+                                  View
+                                </button>
+                                <button
+                                  type="button"
+                                  className="button button--secondary button--compact"
+                                  onClick={() => downloadDentalDocument(document)}
+                                >
+                                  Download
+                                </button>
+                                {document.retentionStatus === "pending_review" ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="button button--secondary button--compact"
+                                      disabled={medicalDocumentsBusy === document.id}
+                                      onClick={async () => {
+                                        setMedicalDocumentsBusy(document.id);
+                                        try {
+                                          const response = await recordsApi.reviewRetention(
+                                            detail.patient.id,
+                                            document.id,
+                                            "retain"
+                                          );
+                                          setMedicalDocuments((current) =>
+                                            current.map((item) =>
+                                              item.id === document.id ? response.document : item
+                                            )
+                                          );
+                                          setSuccess(response.message);
+                                        } catch (reviewError) {
+                                          setError(reviewError.message);
+                                        } finally {
+                                          setMedicalDocumentsBusy("");
+                                        }
+                                      }}
+                                    >
+                                      Keep (Retain)
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="button button--danger button--compact"
+                                      disabled={medicalDocumentsBusy === document.id}
+                                      onClick={async () => {
+                                        setMedicalDocumentsBusy(document.id);
+                                        try {
+                                          await recordsApi.reviewRetention(
+                                            detail.patient.id,
+                                            document.id,
+                                            "delete"
+                                          );
+                                          setMedicalDocuments((current) =>
+                                            current.filter((item) => item.id !== document.id)
+                                          );
+                                          setSuccess("Document deleted after 5-year review.");
+                                        } catch (reviewError) {
+                                          setError(reviewError.message);
+                                        } finally {
+                                          setMedicalDocumentsBusy("");
+                                        }
+                                      }}
+                                    >
+                                      Delete
+                                    </button>
+                                  </>
+                                ) : null}
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="dentist-xray-empty">
+                    <span className="dentist-xray-empty__icon" aria-hidden="true">
+                      <ScanLine size={22} />
+                    </span>
+                    <h3>No dental documents on this record</h3>
+                    <p>Upload a PDF, JPG, PNG, or WEBP file, including existing X-rays, to keep it with this patient.</p>
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="muted-copy uploaded-files-folder__hint">
+                {medicalDocuments.length
+                  ? `${medicalDocuments.length} file${medicalDocuments.length === 1 ? "" : "s"} on file. Open the folder to review.`
+                  : "Open the folder to review booking uploads and clinic files on this patient record."}
+              </p>
+            )}
           </section>
           ) : null}
 
@@ -2271,210 +2475,6 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
             </div>
           </section>
           </>
-          ) : null}
-
-          {recordSection === "clinical" || recordSection === "documents" || recordSection === "xrays" ? (
-          <section
-            ref={filesSectionRef}
-            className={`glass-card clinical-docs dentist-medical-docs dentist-xray-section uploaded-files-folder ${
-              filesOpen ? "is-open" : ""
-            }`}
-          >
-            <div className="dentist-xray-section__header uploaded-files-folder__heading">
-              <div className="dentist-xray-section__title">
-                <span className="dentist-xray-section__icon" aria-hidden="true">
-                  <FolderOpen size={20} />
-                </span>
-                <div>
-                  <span className="eyebrow">Clinical records</span>
-                  <h2>
-                    Dental Documents
-                    {medicalDocuments.length ? (
-                      <span className="uploaded-files-count" aria-label={`${medicalDocuments.length} uploaded files`}>
-                        {medicalDocuments.length}
-                      </span>
-                    ) : null}
-                  </h2>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="button button--secondary button--compact"
-                aria-expanded={filesOpen}
-                onClick={toggleUploadedFiles}
-              >
-                <FolderOpen size={16} /> {filesOpen ? "Hide files" : "Open folder"}
-              </button>
-            </div>
-            <p className="muted-copy dentist-xray-section__hint">{RETENTION_POLICY_NOTE}</p>
-            {filesOpen ? (
-              <>
-                <div className="dentist-xray-section__actions dentist-document-upload">
-                  <label className="field">
-                    <span>Document type</span>
-                    <select value={uploadCategory} onChange={(event) => setUploadCategory(event.target.value)}>
-                      {DENTAL_UPLOAD_CATEGORIES.map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {item.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="field">
-                    <span>Notes (optional)</span>
-                    <input
-                      type="text"
-                      value={uploadNotes}
-                      onChange={(event) => setUploadNotes(event.target.value)}
-                      placeholder="Label or notes for this file"
-                    />
-                  </label>
-                  <input
-                    ref={xrayInputRef}
-                    type="file"
-                    accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
-                    hidden
-                    onChange={uploadXray}
-                  />
-                  <button
-                    type="button"
-                    className="button button--primary button--compact"
-                    disabled={xrayBusy}
-                    onClick={() => xrayInputRef.current?.click()}
-                  >
-                    <Upload size={16} aria-hidden="true" />
-                    {xrayBusy ? "Uploading…" : "Upload document"}
-                  </button>
-                </div>
-                {medicalDocuments.length ? (
-                  <div className="dental-docs-table-wrap">
-                    <table className="dental-docs-table">
-                      <thead>
-                        <tr>
-                          <th>File name</th>
-                          <th>Type</th>
-                          <th>Source</th>
-                          <th>Uploaded</th>
-                          <th>Retention review</th>
-                          <th>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {medicalDocuments.map((document) => (
-                          <tr key={document.id}>
-                            <td data-label="File name">
-                              <strong className="dental-docs-table__name" title={document.filename || document.name || "Uploaded file"}>{document.filename || document.name || "Uploaded file"}</strong>
-                            </td>
-                            <td data-label="Type"><span className="clinical-docs__type">{document.category || xrayFileType(document) || "Supporting Document"}</span></td>
-                            <td data-label="Source">{documentSourceBadge(document)}</td>
-                            <td data-label="Uploaded">{formatXrayUploaded(document)}</td>
-                            <td data-label="Retention review">
-                              <span className="clinical-docs__status">{document.retentionLabel || "Active"}</span>
-                              <p className="muted-copy dentist-xray-file__details">
-                                {document.retentionReviewAt
-                                  ? new Intl.DateTimeFormat("en-US", { dateStyle: "medium" }).format(
-                                      new Date(document.retentionReviewAt)
-                                    )
-                                  : "—"}
-                              </p>
-                            </td>
-                            <td data-label="Actions">
-                              <div className="dental-docs-actions">
-                                <button
-                                  type="button"
-                                  className="button button--primary button--compact"
-                                  onClick={() => viewDentalDocument(document)}
-                                >
-                                  View
-                                </button>
-                                <button
-                                  type="button"
-                                  className="button button--secondary button--compact"
-                                  onClick={() => downloadDentalDocument(document)}
-                                >
-                                  Download
-                                </button>
-                                {document.retentionStatus === "pending_review" ? (
-                                  <>
-                                    <button
-                                      type="button"
-                                      className="button button--secondary button--compact"
-                                      disabled={medicalDocumentsBusy === document.id}
-                                      onClick={async () => {
-                                        setMedicalDocumentsBusy(document.id);
-                                        try {
-                                          const response = await recordsApi.reviewRetention(
-                                            detail.patient.id,
-                                            document.id,
-                                            "retain"
-                                          );
-                                          setMedicalDocuments((current) =>
-                                            current.map((item) =>
-                                              item.id === document.id ? response.document : item
-                                            )
-                                          );
-                                          setSuccess(response.message);
-                                        } catch (reviewError) {
-                                          setError(reviewError.message);
-                                        } finally {
-                                          setMedicalDocumentsBusy("");
-                                        }
-                                      }}
-                                    >
-                                      Keep (Retain)
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="button button--danger button--compact"
-                                      disabled={medicalDocumentsBusy === document.id}
-                                      onClick={async () => {
-                                        setMedicalDocumentsBusy(document.id);
-                                        try {
-                                          await recordsApi.reviewRetention(
-                                            detail.patient.id,
-                                            document.id,
-                                            "delete"
-                                          );
-                                          setMedicalDocuments((current) =>
-                                            current.filter((item) => item.id !== document.id)
-                                          );
-                                          setSuccess("Document deleted after 5-year review.");
-                                        } catch (reviewError) {
-                                          setError(reviewError.message);
-                                        } finally {
-                                          setMedicalDocumentsBusy("");
-                                        }
-                                      }}
-                                    >
-                                      Delete
-                                    </button>
-                                  </>
-                                ) : null}
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div className="dentist-xray-empty">
-                    <span className="dentist-xray-empty__icon" aria-hidden="true">
-                      <ScanLine size={22} />
-                    </span>
-                    <h3>No dental documents on this record</h3>
-                    <p>Upload a PDF, JPG, PNG, or WEBP file, including existing X-rays, to keep it with this patient.</p>
-                  </div>
-                )}
-              </>
-            ) : (
-              <p className="muted-copy uploaded-files-folder__hint">
-                {medicalDocuments.length
-                  ? `${medicalDocuments.length} file${medicalDocuments.length === 1 ? "" : "s"} on file. Open the folder to review.`
-                  : "Open the folder to review booking uploads and clinic files on this patient record."}
-              </p>
-            )}
-          </section>
           ) : null}
 
           {recordSection === "clinical" ? (

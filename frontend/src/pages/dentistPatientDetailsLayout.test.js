@@ -41,6 +41,12 @@ test("Dental Documents card shows the file folder, not the allergies card", () =
   const filesSection = page.indexOf("ref={filesSectionRef}");
   const beforeFiles = page.lastIndexOf("{recordSection ===", filesSection);
   assert.match(page.slice(beforeFiles, filesSection), /"documents"/);
+  const treatmentHistory = page.indexOf("<h2>Dental Treatment History</h2>");
+  assert.ok(filesSection >= 0 && filesSection < treatmentHistory);
+  assert.match(
+    page,
+    /item\.id === "clinical" \|\| item\.id === "documents" \|\| item\.id === "xrays"/
+  );
 });
 
 test("Patient Details keeps authorized actions and status badges", () => {
