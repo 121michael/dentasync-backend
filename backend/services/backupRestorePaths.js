@@ -189,13 +189,7 @@ function validatePackedRestoreManifest(files, { roots } = {}) {
     }
     seen.add(normalized);
     if (!file.contentBase64) {
-      prepared.push({
-        relativePath: normalized,
-        buffer: null,
-        sha256: file.sha256 || null,
-        byteSize: file.byteSize || 0,
-      });
-      continue;
+      throw restorePathError(`Backup is incomplete: ${normalized} has no packed bytes to verify.`);
     }
     let buffer;
     try {
@@ -203,11 +197,8 @@ function validatePackedRestoreManifest(files, { roots } = {}) {
     } catch {
       throw restorePathError(`Packed file is unreadable: ${normalized}`);
     }
-    if (!buffer.length && file.contentBase64) {
-      /* empty files are allowed when the archive explicitly packed them */
-    }
     const digest = crypto.createHash("sha256").update(buffer).digest("hex");
-    if (file.sha256 && digest !== String(file.sha256).toLowerCase()) {
+    if (!file.sha256 || digest !== String(file.sha256).toLowerCase()) {
       throw new Error(`File checksum mismatch for ${normalized}.`);
     }
     prepared.push({

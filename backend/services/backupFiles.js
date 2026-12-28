@@ -457,6 +457,25 @@ function restoreUploadFiles(files, { cwd = process.cwd(), dryRun = true, roots =
   return restoreUploadFilesSafe(files, { cwd, dryRun, roots });
 }
 
+async function inventoryUploadRecovery(db, { cwd = process.cwd(), roots = DEFAULT_ROOTS } = {}) {
+  const referenced = await listReferencedUploads(db, { cwd, roots });
+  const files = referenced.map((file) => ({
+    recordId: file.recordId || null,
+    table: file.table || null,
+    fileName: file.relativePath || file.storedName || "unknown",
+    status: file.missing ? "missing" : file.fromBlob ? "recoverable_blob" : "recoverable_disk",
+    reason: file.reason || null,
+    locationResolved: !file.missing,
+  }));
+  return {
+    dryRun: true,
+    referenced: files.length,
+    recoverable: files.filter((file) => file.status !== "missing").length,
+    missing: files.filter((file) => file.status === "missing").length,
+    files,
+  };
+}
+
 function stripFileBytes(files) {
   return (files || []).map((file) => ({
     root: file.root,
@@ -475,6 +494,10 @@ function describeFileCoverage(files = {}) {
   const marker = rawIncluded.find((file) => file?.kind === "coverage");
   const included = rawIncluded.filter((file) => file?.kind !== "coverage");
   const omitted = files.omitted || files.problems || [];
+  const referencedCount = included.length + omitted.length;
+  const coveragePercent = referencedCount
+    ? Math.round((included.filter((file) => file.included !== false).length / referencedCount) * 100)
+    : null;
   if (omitted.length) {
     return {
       status: "incomplete",
@@ -482,6 +505,8 @@ function describeFileCoverage(files = {}) {
       embeddedFilesPresent: included.some((file) => Boolean(file.contentBase64)),
       packedCount: included.filter((file) => file.included !== false && (file.contentBase64 || file.sha256)).length,
       omittedCount: omitted.length,
+      referencedCount,
+      coveragePercent,
     };
   }
   if (marker?.status) {
@@ -498,6 +523,8 @@ function describeFileCoverage(files = {}) {
       embeddedFilesPresent: Boolean(marker.embeddedFilesPresent),
       packedCount: marker.packedCount ?? included.length,
       omittedCount: omitted.length,
+      referencedCount,
+      coveragePercent,
     };
   }
   const packed = included.filter((file) => file.included !== false && (file.contentBase64 || file.sha256));
@@ -509,6 +536,8 @@ function describeFileCoverage(files = {}) {
       embeddedFilesPresent: false,
       packedCount: packed.length,
       omittedCount: 0,
+      referencedCount,
+      coveragePercent,
     };
   }
   return {
@@ -517,6 +546,8 @@ function describeFileCoverage(files = {}) {
     embeddedFilesPresent: blobsPresent,
     packedCount: packed.length,
     omittedCount: 0,
+    referencedCount,
+    coveragePercent,
   };
 }
 
@@ -526,6 +557,7 @@ module.exports = {
   collectUploadFiles,
   listReferencedUploads,
   restoreUploadFiles,
+  inventoryUploadRecovery,
   validatePackedRestoreManifest,
   stageRestoreUploadFiles,
   commitStagedRestoreFiles,
