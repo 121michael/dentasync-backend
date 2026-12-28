@@ -18,6 +18,7 @@ const {
   DEFAULT_ROOTS,
   resolveBackupFilesCwd,
 } = require("./backupFiles");
+const { recoverMissingUploads } = require("./backupUploadRehydrate");
 const {
   restoreJournalPath,
   writeRestoreJournal,
@@ -1042,6 +1043,11 @@ function createBackupRecoveryService({
       try {
         const dump = await dumpTables();
         const policy = applySecretPolicy(dump.tables, env);
+        try {
+          await recoverMissingUploads({ db, env, cwd: resolveBackupFilesCwd(env) });
+        } catch (error) {
+          console.warn("Upload rehydrate before backup failed:", error.message);
+        }
         const files = await collectUploadFiles({ cwd: resolveBackupFilesCwd(env), db });
         let pgDump = { status: "skipped", reason: "not attempted" };
         try {
@@ -2602,6 +2608,7 @@ function createBackupRecoveryService({
     loadSettings,
     saveSettings,
     createBackup,
+    recoverMissingUploads: () => recoverMissingUploads({ db, env, cwd: resolveBackupFilesCwd(env) }),
     createPostgresDump,
     testRestorePostgresDump,
     getBackupRow,

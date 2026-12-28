@@ -127,7 +127,7 @@ async function findReferencedBlob(db, stored, source, roots) {
   const explicit = rootPaths.find((root) => stored.startsWith(`${root.relative}/`));
   const orderedRoots = explicit ? [explicit, ...rootPaths.filter((root) => root !== explicit)] : rootPaths;
   const candidates = [
-    ...(explicit ? [{ key: stored, root: explicit.name }] : []),
+    ...(stored.startsWith("uploads/") ? [{ key: stored, root: explicit?.name || orderedRoots[0]?.name }] : []),
     ...orderedRoots.map((root) => ({ key: `${root.relative}/${base}`, root: root.name })),
     { key: `uploads/${base}`, root: orderedRoots[0]?.name },
     { key: base, root: orderedRoots[0]?.name },

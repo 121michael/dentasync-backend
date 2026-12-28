@@ -239,6 +239,94 @@ test("collectUploadFiles packs referenced files from clinic_upload_blobs when di
   assert.equal(packed.included[0].contentBase64, xray.toString("base64"));
 });
 
+test("blob lookup tries every referenced root, not only the first", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-alt-root-blob-"));
+  const body = Buffer.from("%PDF-1.4 medical-documents root\n%%EOF\n");
+  const digest = crypto.createHash("sha256").update(body).digest("hex");
+  const blobs = {
+    "uploads/medical-documents/scan.pdf": { content: body, sha256: digest, byte_size: body.length },
+  };
+  const db = {
+    async query(sql, params) {
+      if (sql.includes("FROM clinic_upload_blobs") && !sql.includes("regexp_replace")) {
+        const row = blobs[params?.[0]];
+        return { rows: row ? [row] : [] };
+      }
+      if (sql.includes("patient_portal_documents")) {
+        return { rows: [{ id: "doc-1", stored_name: "scan.pdf", byte_size: body.length }] };
+      }
+      return { rows: [] };
+    },
+  };
+  const packed = await collectUploadFiles({ cwd, db });
+  assert.equal(packed.complete, true);
+  assert.equal(packed.included.length, 1);
+  assert.equal(packed.included[0].relativePath, "uploads/medical-documents/scan.pdf");
+  assert.equal(packed.included[0].contentBase64, body.toString("base64"));
+});
+
+test("blob lookup uses stored_name when it already starts with uploads/", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-stored-uploads-"));
+  const body = Buffer.from("%PDF-1.4 stored-name uploads path\n%%EOF\n");
+  const digest = crypto.createHash("sha256").update(body).digest("hex");
+  const blobs = {
+    "uploads/medical-documents/scan.pdf": { content: body, sha256: digest, byte_size: body.length },
+  };
+  const db = {
+    async query(sql, params) {
+      if (sql.includes("FROM clinic_upload_blobs") && !sql.includes("regexp_replace")) {
+        const row = blobs[params?.[0]];
+        return { rows: row ? [row] : [] };
+      }
+      if (sql.includes("patient_portal_documents")) {
+        return { rows: [{ id: "doc-1", stored_name: "uploads/medical-documents/scan.pdf", byte_size: body.length }] };
+      }
+      return { rows: [] };
+    },
+  };
+  const packed = await collectUploadFiles({ cwd, db });
+  assert.equal(packed.complete, true);
+  assert.equal(packed.included[0].relativePath, "uploads/medical-documents/scan.pdf");
+  assert.equal(packed.included[0].contentBase64, body.toString("base64"));
+});
+
+test("omitted referenced files are never marked included", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-omitted-never-"));
+  const body = Buffer.from("live-bytes");
+  const db = {
+    async query(sql, params) {
+      if (sql.includes("FROM clinic_upload_blobs") && !sql.includes("regexp_replace")) {
+        if (params?.[0] === "uploads/patient-portal/corrupt.jpg") {
+          return {
+            rows: [{
+              content: body,
+              sha256: "0".repeat(64),
+              byte_size: body.length,
+            }],
+          };
+        }
+        return { rows: [] };
+      }
+      if (sql.includes("patient_portal_documents")) {
+        return {
+          rows: [
+            { id: "missing", stored_name: "gone.png", byte_size: 12 },
+            { id: "corrupt", stored_name: "corrupt.jpg", byte_size: body.length },
+          ],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+  const packed = await collectUploadFiles({ cwd, db });
+  assert.equal(packed.complete, false);
+  assert.equal(packed.coverage, "incomplete");
+  assert.equal(packed.included.length, 0);
+  assert.ok(packed.omitted.some((item) => item.reason === "missing_referenced_file"));
+  assert.ok(packed.omitted.some((item) => item.reason === "checksum_mismatch"));
+  assert.equal(packed.included.some((file) => file.included === true), false);
+});
+
 test("describeFileCoverage never treats omitted files as complete", () => {
   const coverage = describeFileCoverage({
     included: [{ relativePath: "a.jpg", sha256: "abc", included: true, contentBase64: "YQ==" }],

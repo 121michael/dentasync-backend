@@ -178,6 +178,35 @@ function attachAdminBackupRoutes(router, { db }) {
     }
   });
 
+  router.post("/backups/recover-uploads", async (req, res) => {
+    try {
+      const result = await backups.recoverMissingUploads();
+      await audit(db, req, {
+        action: "recover_backup_uploads",
+        targetType: "backup_uploads",
+        result: "success",
+        detail: `Recovered ${result.recovered} uploaded file(s) from older archives. ${result.stillMissing} still missing.`,
+      });
+      return res.json({
+        message: result.stillMissing
+          ? `Recovered ${result.recovered} file(s) from older archives. ${result.stillMissing} file(s) are still missing. Missing files are not invented. Old Incomplete backups stay Incomplete. Create a new .dsb backup afterward.`
+          : result.recovered
+            ? `Recovered ${result.recovered} file(s) from older archives. Create a new .dsb backup afterward to pack them. Old Incomplete backups stay Incomplete.`
+            : "No missing referenced uploads needed recovery.",
+        recovered: result.recovered,
+        stillMissing: result.stillMissing,
+      });
+    } catch (error) {
+      await audit(db, req, {
+        action: "recover_backup_uploads",
+        targetType: "backup_uploads",
+        result: "failed",
+        detail: String(error.message || "Recovery failed.").slice(0, 300),
+      });
+      return sendServiceError(res, error, "Unable to recover uploaded files from older backups.");
+    }
+  });
+
   router.get("/backups/:id", async (req, res) => {
     try {
       const id = stringValue(req.params.id, 80);

@@ -5,10 +5,13 @@ const path = require("path");
 const db = require("../db");
 
 async function migrate() {
-  const sqlPath = path.join(__dirname, "..", "migrations", "039_admin_backups.sql");
-  const sql = fs.readFileSync(sqlPath, "utf8");
-  await db.query(sql);
-  console.log("Applied migrations/039_admin_backups.sql");
+  const files = ["039_admin_backups.sql", "067_clinic_upload_blobs.sql"];
+  for (const file of files) {
+    const sqlPath = path.join(__dirname, "..", "migrations", file);
+    const sql = fs.readFileSync(sqlPath, "utf8");
+    await db.query(sql);
+    console.log(`Applied migrations/${file}`);
+  }
 }
 
 migrate()

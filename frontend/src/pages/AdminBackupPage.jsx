@@ -4,6 +4,7 @@ import {
   DatabaseBackup,
   Download,
   Eye,
+  Files,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -314,6 +315,28 @@ export function AdminBackupPage() {
     }
   }
 
+  async function recoverUploads() {
+    const ok = await confirm({
+      title: "Recover files from older backups?",
+      message:
+        "This copies verified file bytes from older .dsb archives that actually contain them. Missing files are not invented. Old Incomplete backups stay Incomplete. Create a new .dsb backup afterward to pack recovered files.",
+      confirmLabel: "Recover files",
+      tone: "primary",
+    });
+    if (!ok) return;
+    setBusy("recover");
+    try {
+      const response = await api.recoverAdminBackupUploads();
+      pushToast(response.message || "Recovery finished.");
+      await load();
+    } catch (recoverError) {
+      pushToast(recoverError.message, "error");
+      setError(recoverError.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function previewFile(backupId, file) {
     try {
       const preview = await api.previewAdminBackupFile(backupId, file.fileName);
@@ -497,6 +520,9 @@ export function AdminBackupPage() {
             </button>
             <button className="button button--secondary" onClick={createPostgresBackup} type="button" disabled={postgresDisabled}>
               <DatabaseBackup size={16} /> {busy === "postgres" ? "Running…" : "Create PostgreSQL backup"}
+            </button>
+            <button className="button button--secondary" onClick={recoverUploads} type="button" disabled={jobRunning}>
+              <Files size={16} /> {busy === "recover" ? "Recovering…" : "Recover files from older backups"}
             </button>
             <button className="button button--primary" onClick={createBackup} type="button" disabled={snapshotDisabled}>
               <DatabaseBackup size={16} /> {busy === "create" ? "Running…" : "Create .dsb backup"}

@@ -52,6 +52,8 @@ function memoryDb() {
     }
     if (text.includes("UPDATE admin_portal_backups")) return { rows: backups };
     if (text.includes("INSERT INTO admin_portal_backup_operations")) return { rows: [] };
+    if (text.includes("recover_upload_bytes")) return { rows: [] };
+    if (text.includes("INSERT INTO clinic_upload_blobs")) return { rows: [] };
     if (text.includes("FROM patient_portal_documents") || text.includes("FROM dental_procedure") || text.includes("FROM prescription") || text.includes("FROM admin_portal_document") || text.includes("clinic_upload_blobs")) {
       return { rows: [] };
     }

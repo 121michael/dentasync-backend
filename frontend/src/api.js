@@ -789,6 +789,7 @@ export const api = {
       { silent: true }
     ),
   createAdminBackup: () => request("/admin/backups", { method: "POST" }),
+  recoverAdminBackupUploads: () => request("/admin/backups/recover-uploads", { method: "POST" }),
   createAdminPostgresBackup: () => request("/admin/backups/postgres", { method: "POST" }),
   testRestoreAdminDump: (id) =>
     request(`/admin/backups/${encodeURIComponent(id)}/dump-test-restore`, { method: "POST" }),

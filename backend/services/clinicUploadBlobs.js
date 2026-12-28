@@ -22,11 +22,27 @@ function posixRelative(relativePath) {
     .replace(/\/+/g, "/");
 }
 
-async function rememberBlob(db, { relativePath, buffer }) {
-  if (!db || typeof db.query !== "function" || !buffer || !buffer.length) return false;
-  if (buffer.length > MAX_BLOB_BYTES) return false;
+function isMissingSchemaError(error) {
+  return error?.code === "42P01" || error?.code === "42703";
+}
+
+function logMissingSchema(error) {
+  console.error(
+    "Durable upload storage is unavailable: clinic_upload_blobs table or required columns are missing. Apply migrations/067_clinic_upload_blobs.sql, then retry. Error code:",
+    error?.code || "unknown"
+  );
+}
+
+function blobRejectReason({ relativePath, buffer }) {
+  if (!buffer || !buffer.length) return "empty";
+  if (buffer.length > MAX_BLOB_BYTES) return "oversized";
   const rel = posixRelative(relativePath);
-  if (!rel.startsWith("uploads/")) return false;
+  if (!rel.startsWith("uploads/")) return "invalid_path";
+  return null;
+}
+
+async function insertUploadBlob(db, { relativePath, buffer }) {
+  const rel = posixRelative(relativePath);
   const digest = crypto.createHash("sha256").update(buffer).digest("hex");
   const inTransaction = typeof db.release === "function";
   if (inTransaction) {
@@ -51,7 +67,17 @@ async function rememberBlob(db, { relativePath, buffer }) {
     if (inTransaction) {
       await db.query("ROLLBACK TO SAVEPOINT clinic_upload_blob").catch(() => {});
     }
-    if (error?.code === "42P01" || error?.code === "42703") return false;
+    throw error;
+  }
+}
+
+async function rememberBlob(db, { relativePath, buffer }) {
+  if (!db || typeof db.query !== "function") return false;
+  if (blobRejectReason({ relativePath, buffer })) return false;
+  try {
+    return await insertUploadBlob(db, { relativePath, buffer });
+  } catch (error) {
+    if (isMissingSchemaError(error)) return false;
     throw error;
   }
 }
@@ -63,20 +89,29 @@ async function rememberFromFile(db, { relativePath, filePath }) {
 }
 
 async function requireRememberBlob(db, options) {
-  let saved = false;
-  try {
-    saved = await rememberBlob(db, options);
-  } catch {
+  const reason = blobRejectReason(options || {});
+  if (reason === "oversized") {
+    throw durabilityError(
+      `This file is larger than the ${Math.floor(MAX_BLOB_BYTES / (1024 * 1024))} MB durable upload limit. Choose a smaller file and retry.`
+    );
+  }
+  if (reason === "empty") {
+    throw durabilityError("The uploaded file could not be read for durable storage. Please upload it again.");
+  }
+  if (reason || !db || typeof db.query !== "function") {
     throw durabilityError();
   }
-  if (!saved) {
-    const bytes = options?.buffer?.length || 0;
-    const message = bytes > MAX_BLOB_BYTES
-      ? `This file is larger than the ${Math.floor(MAX_BLOB_BYTES / (1024 * 1024))} MB durable upload limit. Choose a smaller file and retry.`
-      : undefined;
-    throw durabilityError(message);
+  try {
+    await insertUploadBlob(db, options);
+    return true;
+  } catch (error) {
+    if (isMissingSchemaError(error)) {
+      logMissingSchema(error);
+    } else {
+      console.error("Durable upload storage failed:", error?.code || "unknown");
+    }
+    throw durabilityError();
   }
-  return true;
 }
 
 async function requireRememberFromFile(db, options) {

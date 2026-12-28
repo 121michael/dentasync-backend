@@ -72,10 +72,18 @@ function makeStore(seed = []) {
   return { documents: seed.map((row) => ({ ...row })) };
 }
 
-function mockDb(store) {
+function mockDb(store, { blobError = null } = {}) {
+  store.blobWrites = store.blobWrites || [];
+  store.queryLog = store.queryLog || [];
   return {
     async query(sql, params = []) {
-      if (sql.includes("INSERT INTO clinic_upload_blobs") || sql.includes("INSERT INTO admin_portal_audit_logs")) {
+      store.queryLog.push(sql);
+      if (sql.includes("INSERT INTO clinic_upload_blobs")) {
+        if (blobError) throw blobError;
+        store.blobWrites.push({ relativePath: params[0], byteSize: params[2], content: params[3] });
+        return { rows: [] };
+      }
+      if (sql.includes("INSERT INTO admin_portal_audit_logs")) {
         return { rows: [] };
       }
       if (sql.includes("INSERT INTO patient_portal_documents")) {
@@ -151,7 +159,7 @@ function mockDb(store) {
   };
 }
 
-async function startPortal({ role = "staff", documents = [], linkedUserId = "patient-1", deny = false } = {}) {
+async function startPortal({ role = "staff", documents = [], linkedUserId = "patient-1", deny = false, blobError = null } = {}) {
   const uploadDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "dentasync-clinical-docs-"));
   const store = makeStore(documents);
   const app = express();
@@ -167,7 +175,7 @@ async function startPortal({ role = "staff", documents = [], linkedUserId = "pat
     next();
   });
   attachClinicalDocumentRoutes(router, {
-    db: mockDb(store),
+    db: mockDb(store, { blobError }),
     uploadDirectory,
     openRecord: async () => ({
       detail: { record: { linkedUserId } },
@@ -268,6 +276,49 @@ test("staff and dentist can upload a dental document onto the patient record", a
     } finally {
       await portal.close();
     }
+  }
+});
+
+test("clinic document upload returns 201 only after the durable blob write", async () => {
+  const portal = await startPortal({ role: "staff" });
+  try {
+    const form = new FormData();
+    form.append("file", new Blob([PDF_BYTES], { type: "application/pdf" }), "lab-result.pdf");
+    form.append("category", "lab_result");
+    const uploaded = await fetch(`${portal.url}/patients/11/dental-documents`, {
+      method: "POST",
+      body: form,
+    });
+    const body = await uploaded.json().catch(() => ({}));
+    assert.equal(uploaded.status, 201, JSON.stringify(body));
+    assert.equal(portal.store.blobWrites.length, 1);
+    assert.match(String(portal.store.blobWrites[0].relativePath), /^uploads\/patient-portal\//);
+    const blobIndex = portal.store.queryLog.findIndex((sql) => sql.includes("INSERT INTO clinic_upload_blobs"));
+    const docIndex = portal.store.queryLog.findIndex((sql) => sql.includes("INSERT INTO patient_portal_documents"));
+    assert.ok(blobIndex >= 0 && docIndex >= 0 && blobIndex < docIndex);
+  } finally {
+    await portal.close();
+  }
+});
+
+test("clinic document upload returns 503 if blob table is missing and does not insert a document row", async () => {
+  const blobError = new Error("relation clinic_upload_blobs does not exist");
+  blobError.code = "42P01";
+  const portal = await startPortal({ role: "staff", blobError });
+  try {
+    const form = new FormData();
+    form.append("file", new Blob([PDF_BYTES], { type: "application/pdf" }), "lab-result.pdf");
+    const uploaded = await fetch(`${portal.url}/patients/11/dental-documents`, {
+      method: "POST",
+      body: form,
+    });
+    const body = await uploaded.json().catch(() => ({}));
+    assert.equal(uploaded.status, 503, JSON.stringify(body));
+    assert.equal(portal.store.documents.length, 0);
+    assert.equal(portal.store.blobWrites.length, 0);
+    assert.equal(portal.store.queryLog.some((sql) => sql.includes("INSERT INTO patient_portal_documents")), false);
+  } finally {
+    await portal.close();
   }
 });
 

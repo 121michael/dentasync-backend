@@ -49,6 +49,7 @@ function createMemoryDb(options = {}) {
     ],
   };
   const backups = [];
+  const blobs = new Map();
   const operations = [];
   const settings = {
     backup: { schedule: "manual", retentionCount: 12, timezone: "Asia/Manila" },
@@ -378,12 +379,41 @@ function createMemoryDb(options = {}) {
       const name = match?.[1];
       return { rows: [{ count: (tables[name] || []).length }] };
     }
-    if (text.includes("FROM patient_portal_documents") ||
-        text.includes("FROM dental_procedure_authorizations") ||
+    if (text.includes("recover_upload_bytes")) {
+      return {
+        rows: backups
+          .filter((item) =>
+            item.status === "success"
+            && item.payload
+            && !String(item.file_name || "").toLowerCase().endsWith(".dump")
+            && item.archive_format !== "pg_dump_custom"
+          )
+          .map((item) => clone(item)),
+      };
+    }
+    if (text.includes("INSERT INTO clinic_upload_blobs")) {
+      blobs.set(params[0], {
+        relative_path: params[0],
+        sha256: params[1],
+        byte_size: params[2],
+        content: Buffer.isBuffer(params[3]) ? Buffer.from(params[3]) : Buffer.from(params[3] || []),
+      });
+      return { rows: [] };
+    }
+    if (text.includes("FROM clinic_upload_blobs") && text.includes("WHERE relative_path")) {
+      const row = blobs.get(params[0]);
+      return { rows: row ? [clone(row)] : [] };
+    }
+    if (text.includes("FROM clinic_upload_blobs")) {
+      return { rows: [] };
+    }
+    if (text.includes("FROM patient_portal_documents")) {
+      return { rows: clone(tables.patient_portal_documents || []) };
+    }
+    if (text.includes("FROM dental_procedure_authorizations") ||
         text.includes("FROM prescription_pdfs") ||
         text.includes("FROM prescription_signatures") ||
-        text.includes("FROM admin_portal_document_sync_jobs") ||
-        text.includes("clinic_upload_blobs")) {
+        text.includes("FROM admin_portal_document_sync_jobs")) {
       return { rows: [] };
     }
 
@@ -393,6 +423,7 @@ function createMemoryDb(options = {}) {
   return {
     tables,
     backups,
+    blobs,
     operations,
     sequences,
     query,
@@ -1222,4 +1253,79 @@ test("file promotion failure after commit is recoverable and not marked complete
   } finally {
     process.chdir(previous);
   }
+});
+
+test("new backup is complete when an older archive has the missing upload bytes", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-rehydrate-complete-"));
+  const body = Buffer.from([0xff, 0xd8, 0xff, 0xd9, 0xaa, 0xbb]);
+  const digest = crypto.createHash("sha256").update(body).digest("hex");
+  const db = createMemoryDb();
+  db.tables.patient_portal_documents = [
+    { id: "doc-1", stored_name: "xray.jpg", byte_size: body.length },
+  ];
+  db.backups.push({
+    id: "old-complete",
+    status: "success",
+    file_name: "old-complete.dsb",
+    archive_format: "dsb",
+    payload: gzipJson({
+      magic: BACKUP_MAGIC,
+      formatVersion: FORMAT_VERSION,
+      tables: { users: { rows: [] } },
+      files: {
+        included: [{
+          relativePath: "uploads/patient-portal/xray.jpg",
+          contentBase64: body.toString("base64"),
+          sha256: digest,
+          byteSize: body.length,
+          included: true,
+        }],
+        omitted: [],
+      },
+    }),
+    created_at: "2026-01-01T00:00:00.000Z",
+  });
+  const service = createBackupRecoveryService({
+    db,
+    env: { BACKUP_SKIP_PG_DUMP: "true", DENTASYNC_UPLOAD_ROOT: cwd },
+    notifyAdmin: async () => 0,
+  });
+  const backup = await service.createBackup({ type: "manual", actor: { id: "admin-1" } });
+  assert.equal(backup.status, "success");
+  const parsed = gunzipJson(db.backups.find((item) => item.id === backup.id).payload);
+  assert.equal(parsed.files.coverage, "complete");
+  assert.equal(parsed.files.omitted.length, 0);
+  assert.ok(parsed.files.included.some((file) => file.relativePath === "uploads/patient-portal/xray.jpg" && file.contentBase64));
+  assert.equal(db.blobs.get("uploads/patient-portal/xray.jpg")?.sha256, digest);
+});
+
+test("missing files stay incomplete when older archives do not contain them", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-rehydrate-missing-"));
+  const db = createMemoryDb();
+  db.tables.patient_portal_documents = [
+    { id: "doc-missing", stored_name: "never-packed.png", byte_size: 18 },
+  ];
+  db.backups.push({
+    id: "old-incomplete",
+    status: "success",
+    file_name: "old-incomplete.dsb",
+    payload: gzipJson({
+      magic: BACKUP_MAGIC,
+      formatVersion: FORMAT_VERSION,
+      tables: { users: { rows: [] } },
+      files: { included: [], omitted: [{ relativePath: "uploads/patient-portal/never-packed.png" }] },
+    }),
+    created_at: "2026-01-01T00:00:00.000Z",
+  });
+  const service = createBackupRecoveryService({
+    db,
+    env: { BACKUP_SKIP_PG_DUMP: "true", DENTASYNC_UPLOAD_ROOT: cwd },
+    notifyAdmin: async () => 0,
+  });
+  const backup = await service.createBackup({ type: "manual", actor: { id: "admin-1" } });
+  assert.equal(backup.status, "success");
+  const parsed = gunzipJson(db.backups.find((item) => item.id === backup.id).payload);
+  assert.equal(parsed.files.coverage, "incomplete");
+  assert.ok(parsed.files.omitted.length >= 1);
+  assert.equal(parsed.files.included.some((file) => file.relativePath?.includes("never-packed.png") && file.contentBase64), false);
 });

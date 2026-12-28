@@ -427,6 +427,10 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
 
       let jobId = null;
       try {
+        await requireRememberFromFile(db, {
+          relativePath: `uploads/admin-document-sync/${req.file.filename}`,
+          filePath: req.file.path,
+        });
         let inserted;
         try {
           inserted = await db.query(
@@ -461,10 +465,6 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
           );
         }
         jobId = inserted.rows[0].id;
-        await requireRememberFromFile(db, {
-          relativePath: `uploads/admin-document-sync/${req.file.filename}`,
-          filePath: req.file.path,
-        });
 
         const { withAiUsageContext } = require("../services/aiUsage");
         const extraction = await withAiUsageContext(

@@ -85,7 +85,8 @@ async function startPatientPortal({ userId = "patient-1", role = "patient", docu
         async query(sql, params = []) {
           if (
             /^\s*(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT)\b/i.test(sql) ||
-            sql.includes("INSERT INTO admin_portal_audit_logs")
+            sql.includes("INSERT INTO admin_portal_audit_logs") ||
+            sql.includes("INSERT INTO clinic_upload_blobs")
           ) {
             return { rows: [{}] };
           }
@@ -262,7 +263,7 @@ async function startDentistPortal({
     createDentistPortalRouter({
       db: {
         async query(sql, params = []) {
-          if (sql.includes("ALTER TABLE admin_portal_dentist_profiles")) {
+          if (sql.includes("ALTER TABLE admin_portal_dentist_profiles") || sql.includes("INSERT INTO clinic_upload_blobs")) {
             return { rows: [] };
           }
           if (sql.includes("FROM users AS account") && sql.includes("LOWER(account.role) = 'dentist'")) {
@@ -272,6 +273,9 @@ async function startDentistPortal({
           if (sql.includes("FROM clinic_patient_records AS record")) {
             if (Number(params[0]) !== 11) return { rows: [] };
             return { rows: [clinicalRecordRow({ linked_user_id: linkedUserId })] };
+          }
+          if (sql.includes("FROM clinic_patient_records")) {
+            return { rows: [] };
           }
           if (sql.includes("FROM clinic_patient_treatments")) {
             return { rows: [] };
