@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node scripts/run-start.js",
     "start:backend": "node scripts/run-start.js",
-    "start:prod": "node scripts/migrate-queue-day-closure.js && node scripts/migrate-document-upload-consent.js && node scripts/migrate-appointment-booking-limits.js && node scripts/migrate-dental-document-retention.js && node server.js",
+    "start:prod": "node scripts/migrate-queue-day-closure.js && node scripts/migrate-document-upload-consent.js && node scripts/migrate-appointment-booking-limits.js && node scripts/migrate-dental-document-retention.js && node scripts/migrate-queue-sms-called-approaching.js && node server.js",
     "test": "node --test",
     "migrate:users": "node scripts/migrate-users.js",
     "migrate:otp": "node scripts/migrate-otp.js",

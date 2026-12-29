@@ -1,6 +1,7 @@
 const { Pool } = require('pg');
 const { loadEnv } = require('./loadEnv');
 const { postgresSslConfig } = require('./lib/postgresSsl');
+const { attachPostgresPoolErrorHandlers } = require('./lib/postgresPool');
 
 loadEnv();
 
@@ -22,6 +23,8 @@ const pool = new Pool({
   port: process.env.DB_PORT,
   ssl: postgresSslConfig(process.env),
 });
+
+attachPostgresPoolErrorHandlers(pool);
 
 // Verify connection on startup
 pool.connect((err, client, release) => {

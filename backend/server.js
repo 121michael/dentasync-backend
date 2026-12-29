@@ -73,6 +73,7 @@ const {
   applyPrescriptionBranchSchema,
 } = require("./services/prescriptionSchema");
 const { applyAdminBackupSchema } = require("./services/backupSchema");
+const { applyQueueSmsCalledApproachingSchema } = require("./scripts/migrate-queue-sms-called-approaching");
 const {
   applyPasswordResetSchema,
   assertPasswordChangedAtReady,
@@ -402,6 +403,11 @@ if (require.main === module) {
     backupScheduleJob.start();
     unproceededAppointmentJob.start();
     queueSmsJob.start();
+    applyQueueSmsCalledApproachingSchema(db)
+      .then((result) => console.log(`Queue SMS Called/approaching columns ready (${result.file}).`))
+      .catch((error) => {
+        console.error("Queue SMS schema apply failed:", error.message);
+      });
     applyQueueDayClosureSchema(db)
       .then(async (result) => {
         console.log(`Queue day closure schema ready (${result.file}).`);
