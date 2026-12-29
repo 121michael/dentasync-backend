@@ -152,19 +152,17 @@ function hintMetrics(bubble) {
   const insets = edgeInsets();
   const narrow = view.width <= 430;
   const padLeft = Math.max(insets.left, 16);
-  const padRight = Math.max(insets.right, 18);
+  const padRight = Math.max(insets.right, 16);
   const padTop = Math.max(insets.top, 8);
-  const maxWidth = Math.max(156, view.width - padLeft - padRight);
-  const width = Math.min(narrow ? 196 : 220, maxWidth);
-  const cloudHeight = narrow ? 88 : 76;
-  const tailHeight = 16;
-  const gap = 10;
-  const tailInset = 28;
-  let left = bubble.x + BUBBLE_SIZE / 2 - (width - tailInset);
+  const maxWidth = Math.max(168, view.width - padLeft - padRight);
+  const width = Math.min(narrow ? 210 : 236, maxWidth);
+  const windowHeight = narrow ? 88 : 76;
+  const gap = 12;
+  let left = bubble.x + BUBBLE_SIZE - width;
   const minLeft = view.left + padLeft;
   const maxLeft = view.left + view.width - padRight - width;
   left = Math.min(Math.max(left, minLeft), Math.max(minLeft, maxLeft));
-  let top = bubble.y - cloudHeight - tailHeight - gap;
+  let top = bubble.y - windowHeight - gap;
   const minTop = view.top + padTop;
   if (top < minTop) top = minTop;
   return {
@@ -367,27 +365,20 @@ export function PatientAssistantWidget() {
             width: `${hintBox.width}px`,
           }}
         >
-          <div className="patient-assistant__hint-cloud">
-            <svg className="patient-assistant__hint-shape" viewBox="0 0 220 96" preserveAspectRatio="none" aria-hidden="true">
-              <path
-                vectorEffect="non-scaling-stroke"
-                d="M46 50C24 52 14 40 26 28C20 14 44 8 62 18C76 6 110 6 124 18C140 6 176 8 188 22C206 18 210 34 198 48C212 60 196 78 172 72C158 88 116 90 98 74C78 88 48 84 38 70C18 76 14 62 46 50Z"
-              />
-            </svg>
+          <div className="patient-assistant__hint-window">
+            <div className="patient-assistant__hint-bar">
+              <span>AI assistant</span>
+              <button
+                type="button"
+                className="patient-assistant__hint-dismiss"
+                aria-label="Dismiss AI assistant hint"
+                onClick={dismissHint}
+              >
+                <X size={14} strokeWidth={2.2} />
+              </button>
+            </div>
             <p>{HELP_HINT_TEXT}</p>
-            <button
-              type="button"
-              className="patient-assistant__hint-dismiss"
-              aria-label="Dismiss AI assistant hint"
-              onClick={dismissHint}
-            >
-              <X size={14} strokeWidth={2.2} />
-            </button>
           </div>
-          <span className="patient-assistant__hint-tail" aria-hidden="true">
-            <i />
-            <i />
-          </span>
         </div>
       ) : null}
 
