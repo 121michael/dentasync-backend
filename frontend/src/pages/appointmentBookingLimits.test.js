@@ -22,9 +22,13 @@ test("booking UI blocks a second active visit, a fourth cancel, and a full time 
     limits,
     /You have reached the maximum number of cancellations \(3\)\. Please contact the clinic if you have any concerns\./
   );
+  assert.match(limits, /You've cancelled 3 appointments this month\. You can book again starting/);
+  assert.match(limits, /Asia\/Manila/);
   assert.match(page, /bookingLimits/);
   assert.match(page, /canBook === false/);
   assert.match(page, /canCancel === false/);
+  assert.doesNotMatch(page, /disabled=\{bookingLimits\?\.canBook === false\}/);
+  assert.doesNotMatch(page, /bookingLimits\?\.bookBlockedMessage \?/);
   assert.match(page, /time-slot[\s\S]*is-full/);
   assert.match(page, /disabled=\{!slot\.bookable\}/);
   assert.match(reschedule, /is-full/);

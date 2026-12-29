@@ -1246,9 +1246,9 @@ export function AppointmentsPage() {
               <button
                 type="button"
                 className="button button--primary appointments-book-cta"
-                disabled={bookingLimits?.canBook === false}
                 onClick={() => {
                   if (bookingLimits?.canBook === false) {
+                    setSuccess("");
                     setError(
                       bookingLimits.bookBlockedMessage ||
                         "You already have an existing appointment. Please contact the clinic if you have any concerns."
@@ -1265,11 +1265,6 @@ export function AppointmentsPage() {
           }
         />
 
-        {bookingLimits?.bookBlockedMessage ? (
-          <p className="inline-alert inline-alert--error" role="alert">
-            {bookingLimits.bookBlockedMessage}
-          </p>
-        ) : null}
         {Number.isFinite(bookingLimits?.patientCancellationCount) && Number.isFinite(bookingLimits?.patientCancellationLimit) ? (
           <p className="muted" role="status">
             Cancellations remaining: {Math.max(0, bookingLimits.patientCancellationLimit - bookingLimits.patientCancellationCount)} of {bookingLimits.patientCancellationLimit}
@@ -1411,11 +1406,6 @@ export function AppointmentsPage() {
         })}
       </div>
 
-      {bookingLimits?.bookBlockedMessage ? (
-        <p className="inline-alert inline-alert--error" role="alert">
-          {bookingLimits.bookBlockedMessage}
-        </p>
-      ) : null}
       {error ? (
         <p ref={errorAlertRef} className="inline-alert inline-alert--error" role="alert">
           {error}

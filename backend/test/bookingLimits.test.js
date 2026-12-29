@@ -193,21 +193,20 @@ test("patient booking limits: one active visit, three cancellations, slot capaci
   }
   const afterThree = await request("GET", "/api/patient/appointments", { token: patientToken });
   assert.equal(afterThree.body.bookingLimits.patientCancellationCount, 3);
+  assert.equal(afterThree.body.bookingLimits.canBook, false);
   assert.equal(afterThree.body.bookingLimits.canCancel, false);
+  assert.match(
+    String(afterThree.body.bookingLimits.bookBlockedMessage || ""),
+    /You've cancelled 3 appointments this month\. You can book again starting /
+  );
+  const blockedBook = await book(patientToken, "09:30");
+  assert.equal(blockedBook.status, 409, JSON.stringify(blockedBook.body));
+  assert.match(String(blockedBook.body.message || ""), /You've cancelled 3 appointments this month/);
   const leftover = (afterThree.body.appointments || []).find((row) =>
     ["pending", "confirmed"].includes(String(row.status))
   );
   if (leftover) {
     const blockedCancel = await request("PATCH", `/api/patient/appointments/${leftover.id}/cancel`, {
-      token: patientToken,
-      body: { reason: "patient_cancelled" },
-    });
-    assert.equal(blockedCancel.status, 409, JSON.stringify(blockedCancel.body));
-    assert.equal(blockedCancel.body.message, bookingLimits.CANCEL_LIMIT_MESSAGE);
-  } else {
-    const extra = await book(patientToken, "09:30");
-    assert.equal(extra.status, 201, JSON.stringify(extra.body));
-    const blockedCancel = await request("PATCH", `/api/patient/appointments/${extra.body.appointment.id}/cancel`, {
       token: patientToken,
       body: { reason: "patient_cancelled" },
     });
