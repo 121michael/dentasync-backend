@@ -620,24 +620,16 @@ async function ensureAppointmentLinkedToCatalogDentist(client, appointment) {
     return appointment;
   }
   const dentist = normalizeWalkInDentist(await resolveWalkInDentist(client));
-  const slot = await nextOpenWalkInSlot(
-    client,
-    dentist.dentistId,
-    appointment.appointment_date,
-    appointment.appointment_time || "09:00:00"
-  );
   const updated = await client.query(
     `UPDATE patient_portal_appointments
-     SET dentist_id = COALESCE(NULLIF(BTRIM($1), ''), $5),
-         dentist_name = COALESCE(NULLIF(BTRIM($2), ''), $6),
-         appointment_time = $3::time,
+     SET dentist_id = COALESCE(NULLIF(BTRIM($1), ''), $4),
+         dentist_name = COALESCE(NULLIF(BTRIM($2), ''), $5),
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $4
+     WHERE id = $3
      RETURNING *`,
     [
       dentist.dentistId,
       dentist.dentistName,
-      slot,
       appointment.id,
       DEFAULT_WALK_IN_DENTIST_ID,
       DEFAULT_WALK_IN_DENTIST_NAME,

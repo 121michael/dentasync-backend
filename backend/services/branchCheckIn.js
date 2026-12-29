@@ -21,6 +21,7 @@ const QUEUE_ORDER_SQL = `
   CASE WHEN queue.status IN ('dentist', 'preparing') THEN queue.position ELSE 0 END,
   appointment.appointment_date ASC NULLS LAST,
   appointment.appointment_time ASC NULLS LAST,
+  queue.checked_in_at ASC NULLS LAST,
   appointment.created_at ASC NULLS LAST,
   appointment.id ASC,
   queue.id ASC
@@ -156,6 +157,7 @@ async function resequenceWaitingPositions(client, branchId) {
                 ROW_NUMBER() OVER (
                   ORDER BY appointment.appointment_date ASC,
                            appointment.appointment_time ASC NULLS LAST,
+                           queue.checked_in_at ASC NULLS LAST,
                            appointment.created_at ASC,
                            appointment.id ASC,
                            queue.id ASC

@@ -198,7 +198,7 @@ async function dentistIsFree(client, dentistId, date, time, ignoreAppointmentId,
          AND ($3::bigint IS NULL OR id <> $3)`,
       [dentistId, date, ignoreAppointmentId || null]
     );
-    return !result.rows.some((row) =>
+    const overlapping = result.rows.filter((row) =>
       timesOverlap(
         time,
         durationMinutes,
@@ -207,20 +207,20 @@ async function dentistIsFree(client, dentistId, date, time, ignoreAppointmentId,
         clinicSchedule.DEFAULTS.slotMinutes
       )
     );
+    return overlapping.length < clinicSchedule.SLOT_CAPACITY;
   } catch (error) {
     if (error?.code !== "42703") throw error;
     const result = await client.query(
-      `SELECT id
+      `SELECT COUNT(*)::int AS count
        FROM patient_portal_appointments
        WHERE dentist_id = $1
          AND appointment_date = $2::date
          AND appointment_time = $3::time
          AND status NOT IN ('cancelled', 'no_show', 'rescheduled')
-         AND ($4::bigint IS NULL OR id <> $4)
-       LIMIT 1`,
+         AND ($4::bigint IS NULL OR id <> $4)`,
       [dentistId, date, time, ignoreAppointmentId || null]
     );
-    return result.rows.length === 0;
+    return Number(result.rows[0]?.count || 0) < clinicSchedule.SLOT_CAPACITY;
   }
 }
 

@@ -2775,7 +2775,7 @@ function createStaffPortalRouter({
             },
           });
         }
-        const allowWalkIn = method === "rfid";
+        const allowWalkIn = method === "rfid" || method === "qr";
         const resolved = await staffCheckIn.resolveAppointmentForCheckIn(client, patient, {
           allowWalkIn,
           branchId: req.branchAccess?.activeBranch?.id || null,
