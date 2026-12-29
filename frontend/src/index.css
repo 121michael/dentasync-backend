@@ -4876,8 +4876,10 @@ body.booking-summary-open .fab-menu,
 body.booking-summary-open .role-bottom-dock,
 body.booking-summary-open .patient-assistant__bubble,
 body.booking-summary-open .patient-assistant__panel,
+body.booking-summary-open .patient-assistant__hint,
 body:has(.fab-menu.is-open) .patient-assistant__bubble,
-body:has(.fab-menu.is-open) .patient-assistant__panel {
+body:has(.fab-menu.is-open) .patient-assistant__panel,
+body:has(.fab-menu.is-open) .patient-assistant__hint {
   visibility: hidden !important;
   pointer-events: none !important;
 }
@@ -11028,6 +11030,66 @@ body.is-queue-display .staff-mobile-nav {
   background: linear-gradient(180deg, var(--amethyst-700) 0%, #43196a 100%);
 }
 
+.patient-assistant__hint {
+  box-sizing: border-box;
+  position: fixed;
+  z-index: 24;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  padding: 0.55rem 0.45rem 0.55rem 0.7rem;
+  border: 1px solid color-mix(in srgb, var(--amethyst-500) 22%, transparent);
+  border-radius: 14px;
+  color: var(--amethyst-900, #3b1760);
+  background: color-mix(in srgb, #fff 92%, var(--amethyst-100));
+  box-shadow: 0 8px 18px rgba(62, 24, 98, 0.14);
+  max-width: calc(100vw - 1.25rem - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  animation: patient-assistant-hint-in 280ms ease;
+}
+
+.patient-assistant__hint p {
+  margin: 0;
+  flex: 1 1 auto;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.patient-assistant__hint-dismiss {
+  display: grid;
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  color: var(--amethyst-700);
+  background: transparent;
+  cursor: pointer;
+}
+
+.patient-assistant__hint-dismiss:hover,
+.patient-assistant__hint-dismiss:focus-visible {
+  background: color-mix(in srgb, var(--amethyst-100) 80%, #fff);
+}
+
+.patient-assistant__hint-dismiss:focus-visible {
+  outline: 2px solid var(--amethyst-600);
+  outline-offset: 1px;
+}
+
+@keyframes patient-assistant-hint-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .patient-assistant__panel {
   position: fixed;
   z-index: 24;
@@ -11269,6 +11331,7 @@ body.is-queue-display .staff-mobile-nav {
 @media (prefers-reduced-motion: reduce) {
   .patient-assistant__bubble,
   .patient-assistant__panel,
+  .patient-assistant__hint,
   .assistant-panel--widget .assistant-nav,
   .assistant-panel--widget .assistant-nav-backdrop,
   .assistant-panel--widget .assistant-bubble {
@@ -11280,6 +11343,12 @@ body.is-queue-display .staff-mobile-nav {
   .patient-assistant__bubble:focus-visible {
     filter: none;
   }
+}
+
+.portal-shell[data-theme="dark"] .patient-assistant__hint {
+  color: #f4ecff;
+  background: color-mix(in srgb, var(--surface-solid) 88%, #2a1840);
+  border-color: var(--border-strong);
 }
 
 .portal-shell[data-theme="dark"] .patient-assistant__panel {
@@ -14071,7 +14140,7 @@ body.is-queue-display .fab-menu {
   }
 
   body:has(.patient-assistant__bubble) .portal-shell {
-    padding-left: max(3.85rem, calc(3.15rem + env(safe-area-inset-left, 0px)));
+    padding-bottom: calc(9.35rem + env(safe-area-inset-bottom, 0px));
   }
 
   .booking-layout {

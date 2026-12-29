@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bot } from "lucide-react";
+import { Bot, X } from "lucide-react";
 import { ClinicAssistantChat } from "./ClinicAssistantChat";
 import { usePatientAssistant } from "../patientAssistant";
 
-const STORAGE_KEY = "dentasync.patientAssistant.bubblePos";
+const STORAGE_KEY = "dentasync.patientAssistant.bubblePos.v2";
+const HINT_KEY = "dentasync.patientAssistant.helpHintDismissed";
 const BUBBLE_SIZE = 48;
+const FAB_SIZE = 66;
+const FAB_GAP = 12;
 const DRAG_THRESHOLD = 8;
 const EDGE_PAD = 10;
+const MOBILE_QUERY = "(max-width: 980px)";
+export const HELP_HINT_TEXT = "Need help? Chat with our AI assistant.";
 
 function viewportBox() {
   const view = window.visualViewport;
@@ -18,39 +23,89 @@ function viewportBox() {
   };
 }
 
-function safeBottom() {
-  return 12;
+function isMobileLayout() {
+  return window.matchMedia(MOBILE_QUERY).matches;
+}
+
+function safeAreaInsets() {
+  if (typeof document === "undefined") {
+    return { top: 0, right: 0, bottom: 0, left: 0 };
+  }
+  const probe = document.createElement("div");
+  probe.setAttribute("aria-hidden", "true");
+  probe.style.cssText =
+    "position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)";
+  document.body.appendChild(probe);
+  const style = window.getComputedStyle(probe);
+  const insets = {
+    top: Number.parseFloat(style.paddingTop) || 0,
+    right: Number.parseFloat(style.paddingRight) || 0,
+    bottom: Number.parseFloat(style.paddingBottom) || 0,
+    left: Number.parseFloat(style.paddingLeft) || 0,
+  };
+  probe.remove();
+  return insets;
+}
+
+function edgeInsets() {
+  const safe = safeAreaInsets();
+  return {
+    top: Math.max(EDGE_PAD, safe.top),
+    right: Math.max(EDGE_PAD, safe.right),
+    bottom: Math.max(EDGE_PAD, safe.bottom),
+    left: Math.max(EDGE_PAD, safe.left),
+  };
+}
+
+function fabBox() {
+  const view = viewportBox();
+  const insets = edgeInsets();
+  const fabEdge = Math.max(11, insets.right);
+  const fabBottom = Math.max(11, insets.bottom);
+  return {
+    size: FAB_SIZE,
+    left: view.left + view.width - FAB_SIZE - fabEdge,
+    top: view.top + view.height - FAB_SIZE - fabBottom,
+  };
 }
 
 function defaultPosition() {
   const view = viewportBox();
-  const mobile = window.matchMedia("(max-width: 980px)").matches;
+  const insets = edgeInsets();
+  const x = view.left + view.width - BUBBLE_SIZE - insets.right;
+  if (!isMobileLayout()) {
+    return {
+      x,
+      y: view.top + view.height - BUBBLE_SIZE - insets.bottom,
+    };
+  }
+  const fab = fabBox();
   return {
-    x: view.left + EDGE_PAD + (mobile ? 6 : view.width - BUBBLE_SIZE - EDGE_PAD * 2),
-    y: view.top + view.height - BUBBLE_SIZE - EDGE_PAD - (mobile ? Math.max(12, safeBottom()) : 8),
+    x,
+    y: fab.top - FAB_GAP - BUBBLE_SIZE,
   };
+}
+
+function overlapsMenu(x, y) {
+  if (!isMobileLayout()) return false;
+  const fab = fabBox();
+  return x + BUBBLE_SIZE > fab.left - 8 && y + BUBBLE_SIZE > fab.top - 8;
 }
 
 function clampPosition(x, y) {
   const view = viewportBox();
-  const maxX = view.left + view.width - BUBBLE_SIZE - EDGE_PAD;
-  const maxY = view.top + view.height - BUBBLE_SIZE - EDGE_PAD;
-  const minX = view.left + EDGE_PAD;
-  const minY = view.top + EDGE_PAD;
+  const insets = edgeInsets();
+  const maxX = view.left + view.width - BUBBLE_SIZE - insets.right;
+  const maxY = view.top + view.height - BUBBLE_SIZE - insets.bottom;
+  const minX = view.left + insets.left;
+  const minY = view.top + insets.top;
   let nextX = Math.min(Math.max(x, minX), Math.max(minX, maxX));
   let nextY = Math.min(Math.max(y, minY), Math.max(minY, maxY));
 
-  if (window.matchMedia("(max-width: 980px)").matches) {
-    const fabSize = 66;
-    const fabLeft = view.left + view.width - fabSize - EDGE_PAD - 8;
-    const fabTop = view.top + view.height - fabSize - EDGE_PAD - Math.max(8, safeBottom());
-    const overlapsMenu =
-      nextX + BUBBLE_SIZE > fabLeft - 12 && nextY + BUBBLE_SIZE > fabTop - 12;
-    if (overlapsMenu) {
-      const home = defaultPosition();
-      nextX = home.x;
-      nextY = home.y;
-    }
+  if (overlapsMenu(nextX, nextY)) {
+    const home = defaultPosition();
+    nextX = home.x;
+    nextY = home.y;
   }
 
   return { x: Math.round(nextX), y: Math.round(nextY) };
@@ -76,26 +131,59 @@ function writeStoredPosition(position) {
   }
 }
 
+function readHintDismissed() {
+  try {
+    return window.localStorage.getItem(HINT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeHintDismissed() {
+  try {
+    window.localStorage.setItem(HINT_KEY, "1");
+  } catch {
+    // Ignore quota / private-mode failures.
+  }
+}
+
+function hintMetrics(bubble) {
+  const view = viewportBox();
+  const insets = edgeInsets();
+  const narrow = view.width <= 430;
+  const width = Math.min(narrow ? view.width - insets.left - insets.right : 248, view.width - insets.left - insets.right);
+  const left = Math.max(view.left + insets.left, view.left + view.width - insets.right - width);
+  const top = Math.max(view.top + insets.top, bubble.y - (narrow ? 76 : 72));
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+    width: Math.round(width),
+  };
+}
+
 function panelMetrics(bubble) {
   const view = viewportBox();
+  const insets = edgeInsets();
   const gap = 12;
-  const width = Math.min(416, Math.max(280, view.width - 20));
-  const maxHeight = Math.min(620, view.height - 24 - (window.matchMedia("(max-width: 980px)").matches ? 24 : 0));
-  const height = Math.max(320, maxHeight);
+  const width = Math.min(416, Math.max(280, view.width - insets.left - insets.right));
+  const reservedBottom = isMobileLayout() ? FAB_SIZE + FAB_GAP : 0;
+  const maxHeight = Math.min(620, view.height - insets.top - insets.bottom - reservedBottom);
+  const height = Math.max(280, maxHeight);
 
   let left = bubble.x + BUBBLE_SIZE - width;
-  if (left < view.left + EDGE_PAD) left = view.left + EDGE_PAD;
-  if (left + width > view.left + view.width - EDGE_PAD) {
-    left = view.left + view.width - EDGE_PAD - width;
+  if (left < view.left + insets.left) left = view.left + insets.left;
+  if (left + width > view.left + view.width - insets.right) {
+    left = view.left + view.width - insets.right - width;
   }
 
   let top = bubble.y - gap - height;
   const bubbleRect = { left: bubble.x, top: bubble.y, right: bubble.x + BUBBLE_SIZE, bottom: bubble.y + BUBBLE_SIZE };
-  if (top < view.top + EDGE_PAD) {
+  if (top < view.top + insets.top) {
     top = bubble.y + BUBBLE_SIZE + gap;
   }
-  if (top + height > view.top + view.height - EDGE_PAD) {
-    top = Math.max(view.top + EDGE_PAD, view.top + view.height - EDGE_PAD - height);
+  const maxBottom = view.top + view.height - insets.bottom - reservedBottom;
+  if (top + height > maxBottom) {
+    top = Math.max(view.top + insets.top, maxBottom - height);
   }
 
   const panelBottom = top + height;
@@ -105,12 +193,12 @@ function panelMetrics(bubble) {
     top < bubbleRect.bottom + 8 &&
     panelBottom > bubbleRect.top - 8;
   if (overlapsBubble) {
-    const spaceAbove = bubble.y - (view.top + EDGE_PAD);
-    const spaceBelow = view.top + view.height - EDGE_PAD - (bubble.y + BUBBLE_SIZE);
+    const spaceAbove = bubble.y - (view.top + insets.top);
+    const spaceBelow = maxBottom - (bubble.y + BUBBLE_SIZE);
     if (spaceAbove >= spaceBelow) {
-      top = Math.max(view.top + EDGE_PAD, bubble.y - gap - height);
+      top = Math.max(view.top + insets.top, bubble.y - gap - height);
     } else {
-      top = Math.min(bubble.y + BUBBLE_SIZE + gap, view.top + view.height - EDGE_PAD - height);
+      top = Math.min(bubble.y + BUBBLE_SIZE + gap, maxBottom - height);
     }
   }
 
@@ -128,6 +216,12 @@ export function PatientAssistantWidget() {
     typeof window === "undefined" ? { x: 0, y: 0 } : readStoredPosition() || defaultPosition()
   );
   const [dragging, setDragging] = useState(false);
+  const [hintDismissed, setHintDismissed] = useState(() =>
+    typeof window === "undefined" ? true : readHintDismissed()
+  );
+  const [hintBox, setHintBox] = useState(() =>
+    typeof window === "undefined" ? { left: 0, top: 0, width: 220 } : hintMetrics(readStoredPosition() || defaultPosition())
+  );
   const [panelBox, setPanelBox] = useState(() =>
     typeof window === "undefined" ? { left: 0, top: 0, width: 360, height: 520 } : panelMetrics(readStoredPosition() || defaultPosition())
   );
@@ -172,7 +266,13 @@ export function PatientAssistantWidget() {
 
   useEffect(() => {
     setPanelBox(panelMetrics(position));
+    setHintBox(hintMetrics(position));
   }, [position, open]);
+
+  function dismissHint() {
+    writeHintDismissed();
+    setHintDismissed(true);
+  }
 
   function onPointerDown(event) {
     if (event.button != null && event.button !== 0) return;
@@ -220,6 +320,8 @@ export function PatientAssistantWidget() {
     toggleAssistant();
   }
 
+  const showHint = !open && !hintDismissed && !dragging;
+
   return (
     <>
       <div
@@ -241,6 +343,28 @@ export function PatientAssistantWidget() {
         </h2>
         <ClinicAssistantChat compact visible={open} onMinimize={closeAssistant} />
       </div>
+
+      {showHint ? (
+        <div
+          className="patient-assistant__hint"
+          role="status"
+          style={{
+            left: `${hintBox.left}px`,
+            top: `${hintBox.top}px`,
+            width: `${hintBox.width}px`,
+          }}
+        >
+          <p>{HELP_HINT_TEXT}</p>
+          <button
+            type="button"
+            className="patient-assistant__hint-dismiss"
+            aria-label="Dismiss AI assistant hint"
+            onClick={dismissHint}
+          >
+            <X size={14} strokeWidth={2.2} />
+          </button>
+        </div>
+      ) : null}
 
       <button
         type="button"
