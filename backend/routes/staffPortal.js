@@ -11,7 +11,6 @@ const staffCheckIn = require("../services/staffCheckIn");
 const staffWalkInQr = require("../services/staffWalkInQr");
 const { insertPatientNotification } = require("../services/patientPortalNotifications");
 const staffRfidEvents = require("../services/staffRfidEvents");
-const rfidDeskCheckIn = require("../services/rfidDeskCheckIn");
 const rfidScanErrors = require("../services/rfidScanErrors");
 const { safeRollback, logCheckInFailure, checkInFailureResponse } = require("../services/postgresTxn");
 const {
@@ -2655,20 +2654,6 @@ function createStaffPortalRouter({
       });
     }
 
-    if (method === "rfid" && !rfidDeskCheckIn.rfidCheckInAcceptsAt(new Date())) {
-      staffRfidEvents.recordRfidEvent({
-        rfidTag,
-        branchId: req.branchAccess?.activeBranch?.id || null,
-        status: "failed",
-        message: rfidScanErrors.RFID_CHECK_IN_CLOSED_MESSAGE,
-        errorCode: rfidScanErrors.RFID_ERROR_CODES.CHECK_IN_CLOSED,
-      });
-      return res.status(409).json({
-        message: rfidScanErrors.RFID_CHECK_IN_CLOSED_MESSAGE,
-        errorCode: rfidScanErrors.RFID_ERROR_CODES.CHECK_IN_CLOSED,
-      });
-    }
-
     const client = await db.connect();
     let transactionOpen = false;
     try {
@@ -2794,8 +2779,6 @@ function createStaffPortalRouter({
         const resolved = await staffCheckIn.resolveAppointmentForCheckIn(client, patient, {
           allowWalkIn,
           branchId: req.branchAccess?.activeBranch?.id || null,
-          acceptanceClose: allowWalkIn ? rfidDeskCheckIn.rfidAcceptanceClose(new Date()) : null,
-          now: allowWalkIn ? new Date() : null,
         });
         appointment = resolved.appointment;
         walkInCreated = Boolean(resolved.walkInCreated);

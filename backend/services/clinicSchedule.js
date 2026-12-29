@@ -66,23 +66,6 @@ function toMinutes(time) {
   return hours * 60 + minutes;
 }
 
-// RFID can keep accepting after the public close. A close of 24:00 extends the
-// same clinic day. A close after midnight (for example 00:30) is only the
-// short grace window at the start of the calendar day, not a new public close.
-function applyAcceptanceClose(hours, acceptanceClose) {
-  if (!hours || hours.closed || !acceptanceClose) return hours;
-  const closeMins = toMinutes(acceptanceClose);
-  const openMins = toMinutes(hours.open);
-  if (closeMins == null) return hours;
-  if (openMins != null && closeMins > openMins) {
-    return { ...hours, close: normalizeTime(acceptanceClose) };
-  }
-  if (closeMins > 0 && closeMins <= 6 * 60) {
-    return { ...hours, open: "00:00", close: normalizeTime(acceptanceClose) };
-  }
-  return hours;
-}
-
 function fromMinutes(total) {
   const hours = Math.floor(total / 60);
   const minutes = total % 60;
@@ -731,7 +714,6 @@ module.exports = {
   isSlotBookable,
   isDateOnlyBookable,
   toMinutes,
-  applyAcceptanceClose,
   formatClock,
   formatHourRange,
   clinicTodayYmd,
