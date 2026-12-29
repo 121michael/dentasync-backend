@@ -35,8 +35,8 @@ test("date-only bookings consume a place without reserving a clock time", () => 
   const saved = new Map();
   const booked = new Map();
   const open = clinicSchedule.assessCapacity(hours, defaults, saved, booked, 0);
-  assert.equal(open.capacity, 2);
-  assert.equal(open.remaining, 2);
+  assert.equal(open.capacity, 4);
+  assert.equal(open.remaining, 4);
   const held = clinicSchedule.buildSlots(hours, defaults, saved, booked, 1);
   assert.equal(held.filter((slot) => slot.bookable).length, 2);
   assert.equal(held.some((slot) => slot.booked), false);
@@ -98,6 +98,7 @@ test("patient branch booking", async (t) => {
   await applyClinicBranchSchema(db);
   await applyBranchOperationSchema(db);
   await patientBranchBooking.applyPatientBranchBookingSchema(db);
+  await clinicSchedule.applySlotCapacitySchema(db);
 
   const main = await db.query(`SELECT id, name FROM clinic_branches WHERE is_main`);
   assert.equal(main.rows[0].name, "Mandaluyong");
@@ -367,7 +368,13 @@ test("patient branch booking", async (t) => {
     request("POST", "/api/patient/appointments", { token: raceTokenB, body: raceBody }),
   ]);
   const raceStatuses = [raceA.status, raceB.status].sort();
-  assert.deepEqual(raceStatuses, [201, 409], JSON.stringify([raceA.body, raceB.body]));
+  assert.deepEqual(raceStatuses, [201, 201], JSON.stringify([raceA.body, raceB.body]));
+  const thirdPatientId = await addUser("patient", "pat3.book@example.test", "09170003006", "Pam");
+  const raceC = await request("POST", "/api/patient/appointments", {
+    token: tokenFor(thirdPatientId, "patient"),
+    body: raceBody,
+  });
+  assert.equal(raceC.status, 409, JSON.stringify(raceC.body));
 
   const mStaff = await request("GET", "/api/staff/appointments?tab=all", { token: tokenFor(mandaluyongStaff, "staff") });
   const pStaff = await request("GET", "/api/staff/appointments?tab=all", { token: tokenFor(pasigStaff, "staff") });

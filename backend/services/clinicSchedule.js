@@ -1,5 +1,8 @@
 "use strict";
 
+const fs = require("fs");
+const path = require("path");
+
 const DEFAULTS = {
   weekdayOpen: "09:00",
   weekdayClose: "16:00",
@@ -9,6 +12,15 @@ const DEFAULTS = {
   holidayClose: "16:00",
   slotMinutes: 30,
 };
+
+/** Timed appointments and accepted walk-ins share each clock slot. */
+const SLOT_PATIENT_CAPACITY = 2;
+const NO_WALK_IN_SLOTS_MESSAGE = "No walk-in slots available today";
+
+async function applySlotCapacitySchema(db) {
+  const sqlPath = path.join(__dirname, "..", "migrations", "060_slot_patient_capacity.sql");
+  await db.query(fs.readFileSync(sqlPath, "utf8"));
+}
 
 function isIsoDate(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -458,30 +470,33 @@ async function loadBookedAppointments(db, scheduleDate, branchId) {
   }
 }
 
-// A day has one place per generated clock slot that is not marked unavailable.
-// A timed booking occupies that clock time. A date-only booking consumes one
-// place and leaves every unbooked clock time unmarked, until no places remain.
+// Each generated clock slot holds up to SLOT_PATIENT_CAPACITY patients
+// (scheduled visits and accepted walk-ins together). A date-only booking
+// consumes one full slot of seats and leaves unbooked clock times unmarked
+// until no seats remain.
 function assessCapacity(hours, defaults, savedSlots, bookedTimes, dateOnlyCount = 0) {
   if (hours.closed) {
-    return { capacity: 0, used: 0, remaining: 0, openTimes: [] };
+    return { capacity: 0, used: 0, remaining: 0, openTimes: [], slotPatientCapacity: SLOT_PATIENT_CAPACITY };
   }
   const times = generateSlotTimes(hours.open, hours.close, defaults.slotMinutes);
   const openTimes = times.filter((time) => savedSlots.get(time) !== "unavailable");
-  let timedOnOpenSlots = 0;
+  let timedSeats = 0;
   for (const time of openTimes) {
-    if (Number(bookedTimes.get(time) || 0) > 0) timedOnOpenSlots += 1;
+    timedSeats += Math.min(SLOT_PATIENT_CAPACITY, Number(bookedTimes.get(time) || 0));
   }
   let timedOutside = 0;
   for (const [time, count] of bookedTimes.entries()) {
     if (!time || openTimes.includes(time)) continue;
     timedOutside += Number(count) || 0;
   }
-  const used = timedOnOpenSlots + timedOutside + (Number(dateOnlyCount) || 0);
+  const used = timedSeats + timedOutside + (Number(dateOnlyCount) || 0) * SLOT_PATIENT_CAPACITY;
+  const capacity = openTimes.length * SLOT_PATIENT_CAPACITY;
   return {
-    capacity: openTimes.length,
+    capacity,
     used,
-    remaining: openTimes.length - used,
+    remaining: capacity - used,
     openTimes,
+    slotPatientCapacity: SLOT_PATIENT_CAPACITY,
   };
 }
 
@@ -490,20 +505,39 @@ function buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount = 0)
   const times = generateSlotTimes(hours.open, hours.close, defaults.slotMinutes);
   const capacity = assessCapacity(hours, defaults, savedSlots, bookedTimes, dateOnlyCount);
   return times.map((time) => {
-    const booked = Number(bookedTimes.get(time) || 0) > 0;
+    const occupied = Number(bookedTimes.get(time) || 0);
     const saved = savedSlots.get(time);
     let status = "available";
-    if (booked) status = "booked";
-    else if (saved === "unavailable") status = "unavailable";
+    if (saved === "unavailable") status = "unavailable";
+    else if (occupied >= SLOT_PATIENT_CAPACITY) status = "booked";
     else if (capacity.remaining <= 0) status = "full";
     return {
       time,
       period: slotPeriod(time),
       status,
-      booked,
+      occupied,
+      remainingSeats: status === "available" ? SLOT_PATIENT_CAPACITY - occupied : 0,
+      booked: occupied >= SLOT_PATIENT_CAPACITY,
       bookable: status === "available",
     };
   });
+}
+
+function nearestLaterBookableSlot(hours, defaults, savedSlots, bookedTimes, dateOnlyCount, preferredTime) {
+  const slots = buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount);
+  const times = slots.map((slot) => slot.time);
+  if (!times.length) return null;
+  const preferred = normalizeTime(preferredTime);
+  let floor = times[0];
+  if (preferred) {
+    if (times.includes(preferred)) floor = preferred;
+    else {
+      const started = [...times].reverse().find((time) => time <= preferred);
+      floor = started || times.find((time) => time >= preferred) || times[0];
+    }
+  }
+  const next = slots.find((slot) => slot.bookable && slot.time >= floor);
+  return next ? next.time : null;
 }
 
 function isSlotBookable(hours, defaults, savedSlots, bookedTimes, appointmentTime, dateOnlyCount = 0) {
@@ -570,8 +604,11 @@ async function summarizeOperatingHours(db, now = new Date()) {
 
 module.exports = {
   DEFAULTS,
+  applySlotCapacitySchema,
   isIsoDate,
   normalizeTime,
+  SLOT_PATIENT_CAPACITY,
+  NO_WALK_IN_SLOTS_MESSAGE,
   weekdayIndex,
   mergeDefaults,
   resolveOperatingHours,
@@ -590,6 +627,7 @@ module.exports = {
   loadBookedAppointments,
   assessCapacity,
   buildSlots,
+  nearestLaterBookableSlot,
   isSlotBookable,
   isDateOnlyBookable,
   toMinutes,

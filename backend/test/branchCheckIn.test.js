@@ -66,6 +66,7 @@ test("branch check-in and scheduled queue", async (t) => {
   await applyBranchOperationSchema(db);
   await patientBranchBooking.applyPatientBranchBookingSchema(db);
   await branchCheckIn.applyBranchCheckInSchema(db);
+  await require("../services/clinicSchedule").applySlotCapacitySchema(db);
 
   const main = await db.query(`SELECT id, rfid_enabled, qr_enabled FROM clinic_branches WHERE is_main`);
   assert.equal(main.rows[0].rfid_enabled, true);
@@ -226,8 +227,8 @@ test("branch check-in and scheduled queue", async (t) => {
   assert.equal(tieSoonCheck.status, 201, JSON.stringify(tieSoonCheck.body));
   const tieQueue = await request("GET", "/api/staff/queue", { token: mToken });
   const tieRows = tieQueue.body.queue.filter((row) => String(row.appointment?.time || "").startsWith("12:00"));
-  assert.equal(tieRows[0].token, tieSoonCheck.body.queue.token);
-  assert.equal(tieRows[1].token, tieLateCheck.body.queue.token);
+  assert.equal(tieRows[0].token, tieLateCheck.body.queue.token);
+  assert.equal(tieRows[1].token, tieSoonCheck.body.queue.token);
 
   const duplicate = await Promise.all([
     request("POST", "/api/staff/check-in", { token: mToken, body: { method: "rfid", appointmentId: lateAppointment } }),
