@@ -150,31 +150,20 @@ function writeHintDismissed() {
 function hintMetrics(bubble) {
   const view = viewportBox();
   const insets = edgeInsets();
-  const padLeft = Math.max(insets.left, 12);
-  const padRight = Math.max(insets.right, 12);
+  const padLeft = Math.max(insets.left, 10);
+  const padRight = Math.max(insets.right, 10);
   const padTop = Math.max(insets.top, 8);
-  const ratio = 360 / 250;
-  const maxWidth = Math.max(180, view.width - padLeft - padRight);
-  let width = Math.min(view.width <= 430 ? 236 : 260, maxWidth);
-  let height = width / ratio;
+  const maxWidth = Math.max(148, view.width - padLeft - padRight);
+  const width = Math.min(view.width <= 430 ? 168 : 188, maxWidth);
+  const height = view.width <= 360 ? 78 : 82;
   const gap = 8;
-  const available = bubble.y - (view.top + padTop) - gap;
-  if (height > available && available > 96) {
-    height = available;
-    width = Math.min(maxWidth, height * ratio);
-    height = width / ratio;
-  }
-  let left = bubble.x + BUBBLE_SIZE / 2 - width * 0.86;
-  const minLeft = view.left + padLeft;
-  const maxLeft = view.left + view.width - padRight - width;
-  left = Math.min(Math.max(left, minLeft), Math.max(minLeft, maxLeft));
-  let top = bubble.y - height - gap;
-  const minTop = view.top + padTop;
-  if (top < minTop) top = minTop;
+  const left = Math.max(view.left + padLeft, view.left + view.width - padRight - width);
+  const top = Math.max(view.top + padTop, bubble.y - height - gap);
   return {
     left: Math.round(left),
     top: Math.round(top),
     width: Math.round(width),
+    height: Math.round(height),
   };
 }
 
@@ -237,7 +226,7 @@ export function PatientAssistantWidget() {
     typeof window === "undefined" ? true : readHintDismissed()
   );
   const [hintBox, setHintBox] = useState(() =>
-    typeof window === "undefined" ? { left: 0, top: 0, width: 220 } : hintMetrics(readStoredPosition() || defaultPosition())
+    typeof window === "undefined" ? { left: 0, top: 0, width: 168, height: 82 } : hintMetrics(readStoredPosition() || defaultPosition())
   );
   const [panelBox, setPanelBox] = useState(() =>
     typeof window === "undefined" ? { left: 0, top: 0, width: 360, height: 520 } : panelMetrics(readStoredPosition() || defaultPosition())
@@ -364,29 +353,28 @@ export function PatientAssistantWidget() {
       {showHint ? (
         <div
           className="patient-assistant__hint"
-          role="status"
+          role="dialog"
+          aria-modal="false"
+          aria-labelledby="patient-assistant-hint-title"
           style={{
             left: `${hintBox.left}px`,
             top: `${hintBox.top}px`,
             width: `${hintBox.width}px`,
+            height: `${hintBox.height}px`,
           }}
         >
-          <svg className="patient-assistant__hint-shape" viewBox="0 0 360 250" aria-hidden="true">
-            <path d="M104 146C58 150 24 118 40 82C26 48 66 22 104 40C124 16 174 12 196 38C220 12 276 16 294 44C334 34 356 66 338 102C360 130 326 166 282 156C264 186 208 194 176 170C146 196 108 188 104 146Z" />
-            <circle cx="292" cy="186" r="16" />
-            <circle cx="324" cy="214" r="10" />
-          </svg>
-          <div className="patient-assistant__hint-copy">
-            <p>{HELP_HINT_TEXT}</p>
+          <div className="patient-assistant__hint-header">
+            <span id="patient-assistant-hint-title">AI assistant</span>
             <button
               type="button"
               className="patient-assistant__hint-dismiss"
-              aria-label="Dismiss AI assistant hint"
+              aria-label="Close AI assistant preview"
               onClick={dismissHint}
             >
-              <X size={14} strokeWidth={2.2} />
+              <X size={12} strokeWidth={2.2} />
             </button>
           </div>
+          <p>{HELP_HINT_TEXT}</p>
         </div>
       ) : null}
 
