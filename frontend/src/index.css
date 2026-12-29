@@ -11034,48 +11034,55 @@ body.is-queue-display .staff-mobile-nav {
   box-sizing: border-box;
   position: fixed;
   z-index: 24;
+  aspect-ratio: 360 / 250;
   padding: 0;
   border: 0;
   background: transparent;
   box-shadow: none;
-  filter: none;
-  max-width: calc(100vw - 32px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  filter: drop-shadow(0 8px 14px rgba(62, 24, 98, 0.14));
+  max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
   overflow: visible;
   pointer-events: none;
   animation: patient-assistant-hint-in 280ms ease;
 }
 
-.patient-assistant__hint-window {
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--amethyst-500, #9864d7) 30%, #fff);
-  border-radius: 16px;
-  background: color-mix(in srgb, #fff 96%, var(--amethyst-100, #f0e9fb));
-  box-shadow: 0 12px 28px rgba(62, 24, 98, 0.16);
-  pointer-events: auto;
+.patient-assistant__hint-shape {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
 }
 
-.patient-assistant__hint-bar {
+.patient-assistant__hint-shape path,
+.patient-assistant__hint-shape circle {
+  fill: #fffcff;
+  stroke: #8d63c4;
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+
+.patient-assistant__hint-copy {
+  position: absolute;
+  z-index: 1;
+  top: 18%;
+  right: 18%;
+  left: 14%;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.4rem;
-  min-height: 2rem;
-  padding: 0.15rem 0.3rem 0.15rem 0.75rem;
-  color: #fff;
-  background-color: #5b2a86;
-  background-image: linear-gradient(135deg, #4a1d73 0%, #5b2a86 58%, #7a3eaf 100%);
-  font-size: 0.72rem;
-  font-weight: 650;
-  letter-spacing: 0.01em;
+  align-items: flex-start;
+  gap: 0.2rem;
 }
 
 .patient-assistant__hint p {
-  margin: 0;
-  padding: 0.7rem 0.8rem 0.75rem;
-  color: var(--amethyst-900, #3b1760);
+  margin: 0.35rem 0 0;
+  flex: 1 1 auto;
+  padding: 0;
+  color: #3b1760;
   font-size: 0.78rem;
   line-height: 1.35;
   overflow-wrap: anywhere;
+  pointer-events: none;
 }
 
 .patient-assistant__hint-dismiss {
@@ -11087,24 +11094,25 @@ body.is-queue-display .staff-mobile-nav {
   padding: 0;
   border: 0;
   border-radius: 999px;
-  color: #fff;
+  color: #5b2a86;
   background: transparent;
   cursor: pointer;
+  pointer-events: auto;
 }
 
 .patient-assistant__hint-dismiss:hover,
 .patient-assistant__hint-dismiss:focus-visible {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(91, 42, 134, 0.1);
 }
 
 .patient-assistant__hint-dismiss:focus-visible {
-  outline: 2px solid #fff;
+  outline: 2px solid #5b2a86;
   outline-offset: 1px;
 }
 
 @media (max-width: 430px) {
   .patient-assistant__hint p {
-    font-size: 0.75rem;
+    font-size: 0.74rem;
   }
 }
 
@@ -11374,12 +11382,14 @@ body.is-queue-display .staff-mobile-nav {
   }
 }
 
-.portal-shell[data-theme="dark"] .patient-assistant__hint-window {
-  background: color-mix(in srgb, var(--surface-solid) 92%, #2a1840);
-  border-color: var(--border-strong);
+.portal-shell[data-theme="dark"] .patient-assistant__hint-shape path,
+.portal-shell[data-theme="dark"] .patient-assistant__hint-shape circle {
+  fill: #2a1840;
+  stroke: #d7c4ef;
 }
 
-.portal-shell[data-theme="dark"] .patient-assistant__hint p {
+.portal-shell[data-theme="dark"] .patient-assistant__hint p,
+.portal-shell[data-theme="dark"] .patient-assistant__hint-dismiss {
   color: #f4ecff;
 }
 

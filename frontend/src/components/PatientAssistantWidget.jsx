@@ -150,19 +150,25 @@ function writeHintDismissed() {
 function hintMetrics(bubble) {
   const view = viewportBox();
   const insets = edgeInsets();
-  const narrow = view.width <= 430;
-  const padLeft = Math.max(insets.left, 16);
-  const padRight = Math.max(insets.right, 16);
+  const padLeft = Math.max(insets.left, 12);
+  const padRight = Math.max(insets.right, 12);
   const padTop = Math.max(insets.top, 8);
-  const maxWidth = Math.max(168, view.width - padLeft - padRight);
-  const width = Math.min(narrow ? 210 : 236, maxWidth);
-  const windowHeight = narrow ? 88 : 76;
-  const gap = 12;
-  let left = bubble.x + BUBBLE_SIZE - width;
+  const ratio = 360 / 250;
+  const maxWidth = Math.max(180, view.width - padLeft - padRight);
+  let width = Math.min(view.width <= 430 ? 236 : 260, maxWidth);
+  let height = width / ratio;
+  const gap = 8;
+  const available = bubble.y - (view.top + padTop) - gap;
+  if (height > available && available > 96) {
+    height = available;
+    width = Math.min(maxWidth, height * ratio);
+    height = width / ratio;
+  }
+  let left = bubble.x + BUBBLE_SIZE / 2 - width * 0.86;
   const minLeft = view.left + padLeft;
   const maxLeft = view.left + view.width - padRight - width;
   left = Math.min(Math.max(left, minLeft), Math.max(minLeft, maxLeft));
-  let top = bubble.y - windowHeight - gap;
+  let top = bubble.y - height - gap;
   const minTop = view.top + padTop;
   if (top < minTop) top = minTop;
   return {
@@ -365,19 +371,21 @@ export function PatientAssistantWidget() {
             width: `${hintBox.width}px`,
           }}
         >
-          <div className="patient-assistant__hint-window">
-            <div className="patient-assistant__hint-bar">
-              <span>AI assistant</span>
-              <button
-                type="button"
-                className="patient-assistant__hint-dismiss"
-                aria-label="Dismiss AI assistant hint"
-                onClick={dismissHint}
-              >
-                <X size={14} strokeWidth={2.2} />
-              </button>
-            </div>
+          <svg className="patient-assistant__hint-shape" viewBox="0 0 360 250" aria-hidden="true">
+            <path d="M104 146C58 150 24 118 40 82C26 48 66 22 104 40C124 16 174 12 196 38C220 12 276 16 294 44C334 34 356 66 338 102C360 130 326 166 282 156C264 186 208 194 176 170C146 196 108 188 104 146Z" />
+            <circle cx="292" cy="186" r="16" />
+            <circle cx="324" cy="214" r="10" />
+          </svg>
+          <div className="patient-assistant__hint-copy">
             <p>{HELP_HINT_TEXT}</p>
+            <button
+              type="button"
+              className="patient-assistant__hint-dismiss"
+              aria-label="Dismiss AI assistant hint"
+              onClick={dismissHint}
+            >
+              <X size={14} strokeWidth={2.2} />
+            </button>
           </div>
         </div>
       ) : null}
