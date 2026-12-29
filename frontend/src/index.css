@@ -11035,20 +11035,32 @@ body.is-queue-display .staff-mobile-nav {
   position: fixed;
   z-index: 24;
   display: flex;
-  align-items: flex-start;
-  gap: 0.35rem;
-  min-height: 4.7rem;
-  padding: 1.05rem 0.55rem 0.95rem 0.95rem;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  padding: 0;
   border: 0;
   border-radius: 0;
   color: var(--amethyst-900, #3b1760);
   background: transparent;
   box-shadow: none;
-  filter: drop-shadow(0 8px 14px rgba(62, 24, 98, 0.16));
-  max-width: calc(100vw - 1.5rem - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  filter: none;
+  max-width: calc(100vw - 34px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
   overflow: visible;
   pointer-events: none;
   animation: patient-assistant-hint-in 280ms ease;
+}
+
+.patient-assistant__hint-cloud {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.3rem;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 4.55rem;
+  padding: 0.95rem 0.5rem 0.85rem 0.9rem;
+  filter: drop-shadow(0 8px 14px rgba(62, 24, 98, 0.16));
 }
 
 .patient-assistant__hint-shape {
@@ -11058,7 +11070,7 @@ body.is-queue-display .staff-mobile-nav {
   display: block;
   width: 100%;
   height: 100%;
-  overflow: visible;
+  overflow: hidden;
   pointer-events: none;
 }
 
@@ -11077,7 +11089,7 @@ body.is-queue-display .staff-mobile-nav {
 }
 
 .patient-assistant__hint p {
-  margin: 0.15rem 0 0;
+  margin: 0.2rem 0 0;
   flex: 1 1 auto;
   font-size: 0.78rem;
   line-height: 1.35;
@@ -11110,42 +11122,48 @@ body.is-queue-display .staff-mobile-nav {
 }
 
 .patient-assistant__hint-tail {
-  position: absolute;
-  right: 1.15rem;
-  bottom: -0.15rem;
-  z-index: 0;
+  position: relative;
   display: flex;
-  align-items: flex-end;
-  gap: 0.18rem;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 0.2rem;
+  box-sizing: border-box;
+  height: 0.95rem;
+  margin: 0 1.2rem 0 0;
   pointer-events: none;
 }
 
 .patient-assistant__hint-tail i {
   display: block;
+  flex: 0 0 auto;
   border-radius: 50%;
   background: color-mix(in srgb, #fff 94%, var(--amethyst-100, #f3e9ff));
   box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--amethyst-500, #8b5cc8) 48%, #fff);
 }
 
 .patient-assistant__hint-tail i:first-child {
-  width: 0.58rem;
-  height: 0.58rem;
+  width: 0.56rem;
+  height: 0.56rem;
 }
 
 .patient-assistant__hint-tail i:last-child {
   width: 0.36rem;
   height: 0.36rem;
-  margin-bottom: -0.48rem;
+  margin-top: 0.42rem;
 }
 
 @media (max-width: 430px) {
-  .patient-assistant__hint {
-    min-height: 5.35rem;
-    padding: 1.15rem 0.45rem 1.05rem 0.85rem;
+  .patient-assistant__hint-cloud {
+    min-height: 5.15rem;
+    padding: 1.05rem 0.42rem 0.95rem 0.8rem;
   }
 
   .patient-assistant__hint p {
-    font-size: 0.74rem;
+    font-size: 0.75rem;
+  }
+
+  .patient-assistant__hint-tail {
+    margin-right: 1.05rem;
   }
 }
 
