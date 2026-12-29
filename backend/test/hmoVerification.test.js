@@ -219,7 +219,7 @@ test("HMO verification stays independent of appointment status", async (t) => {
       email: "profile.hmo@example.test",
       phone: "09170001111",
       hmoProvider: "Maxicare",
-      hmoMemberNumber: "MC-STANDALONE",
+      hmoMemberNumber: "001001",
       hmoVerificationBranchId: mainId,
     },
   });
@@ -235,7 +235,7 @@ test("HMO verification stays independent of appointment status", async (t) => {
       phone: "09170001111",
       address: "Unit 8 Synthetic Avenue",
       hmoProvider: "Maxicare",
-      hmoMemberNumber: "MC-STANDALONE",
+      hmoMemberNumber: "001001",
       hmoVerificationBranchId: mainId,
     },
   });
@@ -389,7 +389,7 @@ test("HMO verification stays independent of appointment status", async (t) => {
       email: "verified.hmo@example.test",
       phone: "09170003333",
       hmoProvider: "iCare",
-      hmoMemberNumber: "IC-9999",
+      hmoMemberNumber: "009999",
       hmoVerificationBranchId: mainId,
     },
   });
@@ -404,7 +404,7 @@ test("HMO verification stays independent of appointment status", async (t) => {
       phone: "09170001111",
       address: "Another street",
       hmoProvider: "Maxicare",
-      hmoMemberNumber: "MC-STANDALONE",
+      hmoMemberNumber: "001001",
       hmoVerificationBranchId: mainId,
     },
   });

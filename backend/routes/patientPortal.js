@@ -60,6 +60,7 @@ const { writeAdminAudit } = require("../services/adminAudit");
 const { recordQueueStatusEvent } = require("../services/queueStatusHistory");
 const dashboardOps = require("../services/dashboardOps");
 const hmoVerification = require("../services/hmoVerification");
+const { normalizeHmoMemberNumber } = require("../services/hmoMemberNumber");
 const appointmentBookingServices = require("../services/appointmentBookingServices");
 
 const SERVICES = [
@@ -1251,7 +1252,21 @@ function createPatientPortalRouter({
     }
 
     const normalizedProvider = stringValue(hmoProvider, 120);
-    const normalizedMemberNumber = stringValue(hmoMemberNumber, 120);
+    let normalizedMemberNumber = null;
+    try {
+      const savedProfile = await db.query(
+        `SELECT hmo_member_number FROM patient_portal_profiles WHERE user_id = $1 LIMIT 1`,
+        [String(actorUserId)]
+      );
+      normalizedMemberNumber = normalizeHmoMemberNumber(hmoMemberNumber, {
+        allowLegacy: savedProfile.rows[0]?.hmo_member_number || null,
+      });
+    } catch (memberError) {
+      if (memberError?.status) {
+        return res.status(memberError.status).json({ message: memberError.message });
+      }
+      throw memberError;
+    }
     const normalizedCompanyName = stringValue(hmoCompanyName, 160);
     const normalizedBirthDate = isIsoDate(hmoBirthDate) ? hmoBirthDate : null;
     if (
@@ -3129,7 +3144,9 @@ function createPatientPortalRouter({
           userId,
           previous: previousProfile,
           hmoProvider: stringValue(body.hmoProvider, 120),
-          hmoMemberNumber: stringValue(body.hmoMemberNumber, 120),
+          hmoMemberNumber: normalizeHmoMemberNumber(body.hmoMemberNumber, {
+            allowLegacy: previousProfile.hmo_member_number || null,
+          }),
           verificationBranchId: body.hmoVerificationBranchId || body.verificationBranchId,
         });
       } catch (coverageError) {
@@ -3153,7 +3170,9 @@ function createPatientPortalRouter({
         stringValue(body.currentMedications, 1200),
         stringValue(body.dentalConcerns, 1200),
         stringValue(body.hmoProvider, 120),
-        stringValue(body.hmoMemberNumber, 120),
+        normalizeHmoMemberNumber(body.hmoMemberNumber, {
+          allowLegacy: previousProfile.hmo_member_number || null,
+        }),
         coverageSync.hmoStatus,
       ];
 
@@ -3252,6 +3271,9 @@ function createPatientPortalRouter({
         profile: serializePortalProfile(result.rows[0] || {}),
       });
     } catch (error) {
+      if (error?.status === 400) {
+        return res.status(400).json({ message: error.message });
+      }
       if (error.code === "23505") {
         return res.status(409).json({ message: "That email address or mobile number is already in use." });
       }

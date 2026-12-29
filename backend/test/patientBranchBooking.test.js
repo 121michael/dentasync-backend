@@ -198,7 +198,7 @@ test("patient branch booking", async (t) => {
       appointmentDate: day,
       coverageType: "hmo",
       hmoProvider: "InventedPlan",
-      hmoMemberNumber: "M-1",
+      hmoMemberNumber: "0001",
       hmoCompanyName: "Acme",
       hmoBirthDate: "1990-01-01",
       branchId: main.rows[0].id,

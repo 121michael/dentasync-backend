@@ -26,6 +26,7 @@ import {
   historySectionOf,
 } from "../utils/appointmentStatus";
 import { useAuth } from "../useAuth";
+import { digitsOnlyMemberNumber, memberNumberAfterPaste } from "../hmoMemberNumber";
 import { matchesNotificationFocus } from "../notificationFocus";
 import { applyApprovedClinicPriceOverrides, getApprovedClinicPrice } from "../clinic/approvedClinicPrices";
 import {
@@ -379,7 +380,7 @@ function branchReady(form, branchChoices) {
   return Boolean(form.branchId);
 }
 
-function validateBooking(form, { selectedServicePrice, availability, throughStep, branchChoices, availabilityLoading, availabilityError }) {
+function validateBooking(form, { selectedServicePrice, availability, throughStep, branchChoices, availabilityLoading, availabilityError, savedMemberNumber }) {
   if (throughStep >= 1) {
     if (branchChoices && !branchChoices.legacy && !(branchChoices.branches || []).length) {
       return {
@@ -399,6 +400,12 @@ function validateBooking(form, { selectedServicePrice, availability, throughStep
       }
       if (!String(form.hmoMemberNumber || "").trim()) {
         return { step: 1, message: "Enter your HMO member number." };
+      }
+      if (
+        !/^\d+$/.test(String(form.hmoMemberNumber).trim()) &&
+        String(form.hmoMemberNumber).trim() !== String(savedMemberNumber || "").trim()
+      ) {
+        return { step: 1, message: "HMO member number must contain digits only." };
       }
       if (!String(form.hmoCompanyName || "").trim()) {
         return { step: 1, message: "Enter the company name on your HMO." };
@@ -796,7 +803,21 @@ export function AppointmentsPage() {
 
   function updateForm(event) {
     setError("");
-    setForm((current) => ({ ...current, [event.target.name]: event.target.value }));
+    const { name, value } = event.target;
+    setForm((current) => ({
+      ...current,
+      [name]: name === "hmoMemberNumber" ? digitsOnlyMemberNumber(value) : value,
+    }));
+  }
+
+  function pasteMemberNumber(event) {
+    event.preventDefault();
+    setError("");
+    const pasted = event.clipboardData?.getData("text") || "";
+    setForm((current) => ({
+      ...current,
+      hmoMemberNumber: memberNumberAfterPaste(current.hmoMemberNumber, pasted),
+    }));
   }
 
   function showBookingIssue(issue) {
@@ -818,6 +839,7 @@ export function AppointmentsPage() {
         branchChoices,
         availabilityLoading,
         availabilityError,
+        savedMemberNumber: savedProfileHmo?.hmoMemberNumber,
       });
       if (issue) {
         showBookingIssue(issue);
@@ -836,6 +858,7 @@ export function AppointmentsPage() {
       branchChoices,
       availabilityLoading,
       availabilityError,
+      savedMemberNumber: savedProfileHmo?.hmoMemberNumber,
     });
     if (issue) {
       showBookingIssue(issue);
@@ -857,6 +880,7 @@ export function AppointmentsPage() {
       branchChoices,
       availabilityLoading,
       availabilityError,
+      savedMemberNumber: savedProfileHmo?.hmoMemberNumber,
     });
     if (issue) {
       showBookingIssue(issue);
@@ -1007,6 +1031,7 @@ export function AppointmentsPage() {
         branchChoices,
         availabilityLoading,
         availabilityError,
+        savedMemberNumber: savedProfileHmo?.hmoMemberNumber,
       });
       if (issue) {
         showBookingIssue(issue);
@@ -1519,7 +1544,16 @@ export function AppointmentsPage() {
                   </label>
                   <label className="field">
                     <span>Member number</span>
-                    <input name="hmoMemberNumber" value={form.hmoMemberNumber} onChange={updateForm} required />
+                    <input
+                      name="hmoMemberNumber"
+                      value={form.hmoMemberNumber}
+                      onChange={updateForm}
+                      onPaste={pasteMemberNumber}
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      autoComplete="off"
+                      required
+                    />
                   </label>
                 </div>
                 <div className="field-row">

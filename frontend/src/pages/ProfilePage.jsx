@@ -24,6 +24,7 @@ import {
   PATIENT_SEX_OPTIONS,
 } from "../patientDemographics";
 import { useAuth } from "../useAuth";
+import { digitsOnlyMemberNumber, memberNumberAfterPaste } from "../hmoMemberNumber";
 import { PatientRecordSectionSelect } from "../components/PatientRecordCards";
 
 const PROFILE_MENU = [
@@ -170,7 +171,20 @@ export function ProfilePage() {
   }, [load]);
 
   function updateForm(event) {
-    setForm((current) => ({ ...current, [event.target.name]: event.target.value }));
+    const { name, value } = event.target;
+    setForm((current) => ({
+      ...current,
+      [name]: name === "hmoMemberNumber" ? digitsOnlyMemberNumber(value) : value,
+    }));
+  }
+
+  function pasteMemberNumber(event) {
+    event.preventDefault();
+    const pasted = event.clipboardData?.getData("text") || "";
+    setForm((current) => ({
+      ...current,
+      hmoMemberNumber: memberNumberAfterPaste(current.hmoMemberNumber, pasted),
+    }));
   }
 
   function isSectionDirty() {
@@ -539,7 +553,15 @@ export function ProfilePage() {
                     </label>
                     <label className="field">
                       <span>HMO member number</span>
-                      <input name="hmoMemberNumber" value={form.hmoMemberNumber} onChange={updateForm} />
+                      <input
+                        name="hmoMemberNumber"
+                        value={form.hmoMemberNumber}
+                        onChange={updateForm}
+                        onPaste={pasteMemberNumber}
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        autoComplete="off"
+                      />
                     </label>
                     <label className="field">
                       <span>Review branch</span>
