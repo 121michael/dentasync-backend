@@ -393,7 +393,7 @@ function createMemoryDb(options = {}) {
       const name = match?.[1];
       return { rows: [{ count: (tables[name] || []).length }] };
     }
-    if (text.includes("recover_upload_bytes")) {
+    if (text.includes("recover_upload_meta")) {
       return {
         rows: backups
           .filter((item) =>
@@ -402,8 +402,16 @@ function createMemoryDb(options = {}) {
             && !String(item.file_name || "").toLowerCase().endsWith(".dump")
             && item.archive_format !== "pg_dump_custom"
           )
-          .map((item) => clone(item)),
+          .map((item) => {
+            const copy = clone(item);
+            delete copy.payload;
+            return copy;
+          }),
       };
+    }
+    if (text.includes("recover_upload_payload")) {
+      const row = backups.find((item) => String(item.id) === String(params[0]));
+      return { rows: row ? [{ id: row.id, payload: row.payload }] : [] };
     }
     if (text.includes("INSERT INTO clinic_upload_blobs")) {
       blobs.set(params[0], {

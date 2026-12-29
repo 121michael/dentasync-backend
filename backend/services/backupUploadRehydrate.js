@@ -7,6 +7,7 @@ const { rememberBlob, readBlob } = require("./clinicUploadBlobs");
 const { normalizeArchiveRelativePath } = require("./backupRestorePaths");
 
 const ARCHIVE_LIMIT = 25;
+const RENDER_ARCHIVE_LIMIT = 3;
 
 function sha256(buffer) {
   return crypto.createHash("sha256").update(buffer).digest("hex");
@@ -15,6 +16,17 @@ function sha256(buffer) {
 function isDumpRow(row) {
   return String(row?.file_name || "").toLowerCase().endsWith(".dump")
     || String(row?.archive_format || "") === "pg_dump_custom";
+}
+
+function archiveLimit(env = process.env) {
+  const explicit = Number(env.BACKUP_REHYDRATE_MAX_ARCHIVES);
+  if (Number.isFinite(explicit) && explicit >= 0) {
+    return Math.min(Math.floor(explicit), ARCHIVE_LIMIT);
+  }
+  if (String(env.RENDER || "").toLowerCase() === "true") {
+    return RENDER_ARCHIVE_LIMIT;
+  }
+  return ARCHIVE_LIMIT;
 }
 
 function loadArchiveParsers() {
@@ -56,32 +68,47 @@ function parsePackedFiles(buffer, env, parsers) {
   }
 }
 
-async function listRecentSuccessfulDsbRows(db) {
-  const sql = `SELECT /* recover_upload_bytes */
-                      id, file_name, payload, checksum_sha256, archive_format, encryption,
+async function listRecentSuccessfulDsbRows(db, { env = process.env } = {}) {
+  const limit = archiveLimit(env);
+  if (!db || typeof db.query !== "function" || limit <= 0) return [];
+  const sql = `SELECT /* recover_upload_meta */
+                      id, file_name, checksum_sha256, archive_format, encryption,
                       offsite_object_key, created_at
                FROM admin_portal_backups
                WHERE status = 'success'
                  AND COALESCE(archive_format, '') <> 'pg_dump_custom'
                  AND LOWER(COALESCE(file_name, '')) NOT LIKE '%.dump'
                ORDER BY created_at DESC
-               LIMIT ${ARCHIVE_LIMIT}`;
+               LIMIT ${limit}`;
   try {
     const result = await db.query(sql);
     return (result.rows || []).filter((row) => !isDumpRow(row));
   } catch (error) {
     if (error?.code !== "42703") throw error;
     const fallback = await db.query(
-      `SELECT /* recover_upload_bytes */
-              id, file_name, payload, checksum_sha256, created_at
+      `SELECT /* recover_upload_meta */
+              id, file_name, checksum_sha256, created_at
        FROM admin_portal_backups
        WHERE status = 'success'
          AND LOWER(COALESCE(file_name, '')) NOT LIKE '%.dump'
        ORDER BY created_at DESC
-       LIMIT ${ARCHIVE_LIMIT}`
+       LIMIT ${limit}`
     );
     return (fallback.rows || []).filter((row) => !isDumpRow(row));
   }
+}
+
+async function loadBackupPayload(db, id) {
+  if (!db || typeof db.query !== "function" || id == null) return null;
+  const result = await db.query(
+    `SELECT /* recover_upload_payload */
+            id, payload
+     FROM admin_portal_backups
+     WHERE id = $1
+     LIMIT 1`,
+    [id]
+  );
+  return result.rows?.[0]?.payload || null;
 }
 
 function missingKeys(entry) {
@@ -151,16 +178,20 @@ async function recoverMissingUploads({
 
   const parsers = loadArchiveParsers();
   const recoveredPaths = [];
-  const rows = await listRecentSuccessfulDsbRows(db);
+  const rows = await listRecentSuccessfulDsbRows(db, { env });
   for (const row of rows) {
     if (!missing.length) break;
-    const payload = row.payload;
-    if (!payload || (typeof payload.length === "number" && !payload.length)) continue;
+    let payload = await loadBackupPayload(db, row.id);
+    if (!payload || (typeof payload.length === "number" && !payload.length)) {
+      payload = null;
+      continue;
+    }
     const packedFiles = parsePackedFiles(
       Buffer.isBuffer(payload) ? payload : Buffer.from(payload),
       env,
       parsers
     );
+    payload = null;
     for (const packed of packedFiles) {
       const verified = decodeVerifiedPackedFile(packed);
       if (!verified) continue;
@@ -188,7 +219,12 @@ async function recoverMissingUploads({
 }
 
 module.exports = {
+  ARCHIVE_LIMIT,
+  RENDER_ARCHIVE_LIMIT,
+  archiveLimit,
   recoverMissingUploads,
+  listRecentSuccessfulDsbRows,
+  loadBackupPayload,
   decodeVerifiedPackedFile,
   parsePackedFiles,
 };

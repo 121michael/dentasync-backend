@@ -2720,19 +2720,43 @@ function createInternalBackupCronHandler({ runOnce, env = process.env }) {
   };
 }
 
+function inProcessBackupScheduleEnabled(env = process.env) {
+  const flag = String(env.BACKUP_IN_PROCESS_SCHEDULE || "").trim().toLowerCase();
+  if (flag === "true" || flag === "1" || flag === "yes") return true;
+  if (flag === "false" || flag === "0" || flag === "no") return false;
+  return String(env.RENDER || "").toLowerCase() !== "true";
+}
+
+function backupScheduleBootDelayMs(env = process.env) {
+  const explicit = Number(env.BACKUP_SCHEDULE_BOOT_DELAY_MS);
+  if (Number.isFinite(explicit) && explicit >= 0) return explicit;
+  if (String(env.RENDER || "").toLowerCase() === "true") return 10 * 60 * 1000;
+  return 20_000;
+}
+
 function createBackupScheduleJob({ db, intervalMs = 30 * 60 * 1000, env = process.env } = {}) {
   const service = createBackupRecoveryService({ db, env });
   let timer = null;
+  let bootTimer = null;
 
   async function runOnce() {
     return service.runDueScheduledBackup();
   }
 
   function start() {
-    if (timer) return;
-    setTimeout(() => {
+    if (timer || bootTimer) return;
+    if (!inProcessBackupScheduleEnabled(env)) {
+      console.log(
+        "In-process scheduled backups are skipped on this host so boot stays within memory limits. Manual backups and npm run backup:scheduled / POST /api/internal/backups/run still work."
+      );
+      return;
+    }
+    const delayMs = backupScheduleBootDelayMs(env);
+    bootTimer = setTimeout(() => {
+      bootTimer = null;
       runOnce().catch((error) => console.warn("Scheduled backup error:", error.message));
-    }, 20_000);
+    }, delayMs);
+    if (typeof bootTimer.unref === "function") bootTimer.unref();
     timer = setInterval(() => {
       runOnce().catch((error) => console.warn("Scheduled backup interval error:", error.message));
     }, intervalMs);
@@ -2740,6 +2764,10 @@ function createBackupScheduleJob({ db, intervalMs = 30 * 60 * 1000, env = proces
   }
 
   function stop() {
+    if (bootTimer) {
+      clearTimeout(bootTimer);
+      bootTimer = null;
+    }
     if (timer) {
       clearInterval(timer);
       timer = null;
@@ -2767,6 +2795,8 @@ module.exports = {
   buildBackupContents,
   createBackupRecoveryService,
   createBackupScheduleJob,
+  inProcessBackupScheduleEnabled,
+  backupScheduleBootDelayMs,
   createInternalBackupCronHandler,
   productionRestoreAllowed,
   advanceRestoredSequences,

@@ -51,6 +51,20 @@ test("remaining serving time subtracts elapsed recorded treatment progress only"
   assert.equal(overdue, 0);
 });
 
+test("pool callers do not issue SAVEPOINT outside a transaction", async () => {
+  invalidateDurationStatsCache();
+  const statements = [];
+  const db = {
+    async query(sql) {
+      statements.push(String(sql));
+      return { rows: [] };
+    },
+  };
+  await getHistoricalDurationStats(db, "Cleaning");
+  assert.equal(statements.some((sql) => /SAVEPOINT/i.test(sql)), false);
+  assert.equal(statements.some((sql) => /clinic_treatment_durations/.test(sql)), true);
+});
+
 test("in-chair patients without a start stamp keep the stored procedure length", async () => {
   const db = {
     async query(sql) {

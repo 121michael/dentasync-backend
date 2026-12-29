@@ -860,7 +860,16 @@ async function estimateWaitForQueueContext(db, { entry, aheadEntries = [], now =
   });
 }
 
+function canUseSavepoint(db) {
+  // Pool.query is auto-commit. SAVEPOINT is valid only on a checked-out client
+  // that is already inside a transaction.
+  return Boolean(db && typeof db.release === "function");
+}
+
 async function isolateQuery(db, sql, params) {
+  if (!canUseSavepoint(db)) {
+    return db.query(sql, params);
+  }
   try {
     await db.query("SAVEPOINT queue_estimate_write");
   } catch (error) {
