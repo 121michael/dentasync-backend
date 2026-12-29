@@ -1,0 +1,216 @@
+From f3434983d1963739e94c0d2f04e75e5a33095cff Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Tue, 29 Dec 2026 17:28:01 +0000
+Subject: [PATCH] Allow a walk-in to share a scheduled dentist slot.
+
+A clock slot still holds two patients. The unique dentist+time index is
+dropped so a walk-in can sit with a 1:30 appointment, then later in-hours
+slots if that seat is full. Render start:prod applies the migration.
+---
+ .../migrations/073_slot_patient_capacity.sql  | 11 +++++++
+ .../073_slot_patient_capacity_rollback.sql    |  6 ++++
+ backend/package.json                          |  6 ++--
+ backend/routes/staffPortal.js                 |  2 +-
+ backend/scripts/migrate-slot-capacity.js      | 29 +++++++++++++++++++
+ backend/services/branchCheckIn.js             |  2 ++
+ backend/services/patientBranchBooking.js      | 10 +++----
+ backend/services/staffCheckIn.js              | 14 ++-------
+ 8 files changed, 61 insertions(+), 19 deletions(-)
+ create mode 100644 backend/migrations/073_slot_patient_capacity.sql
+ create mode 100644 backend/migrations/073_slot_patient_capacity_rollback.sql
+ create mode 100644 backend/scripts/migrate-slot-capacity.js
+
+diff --git a/backend/migrations/073_slot_patient_capacity.sql b/backend/migrations/073_slot_patient_capacity.sql
+new file mode 100644
+index 0000000..5fc6c78
+--- /dev/null
++++ b/backend/migrations/073_slot_patient_capacity.sql
+@@ -0,0 +1,11 @@
++-- Timed appointments and accepted walk-ins share each clock slot (max 2 patients).
++DROP INDEX IF EXISTS patient_portal_appointments_active_slot_unique;
++
++CREATE INDEX IF NOT EXISTS patient_portal_appointments_active_slot_idx
++  ON patient_portal_appointments (dentist_id, appointment_date, appointment_time)
++  WHERE status NOT IN ('cancelled', 'no_show', 'rescheduled');
++
++CREATE UNIQUE INDEX IF NOT EXISTS patient_portal_appointments_active_patient_slot_uidx
++  ON patient_portal_appointments (user_id, appointment_date, appointment_time)
++  WHERE status NOT IN ('cancelled', 'no_show', 'rescheduled')
++    AND appointment_time IS NOT NULL;
+diff --git a/backend/migrations/073_slot_patient_capacity_rollback.sql b/backend/migrations/073_slot_patient_capacity_rollback.sql
+new file mode 100644
+index 0000000..f833540
+--- /dev/null
++++ b/backend/migrations/073_slot_patient_capacity_rollback.sql
+@@ -0,0 +1,6 @@
++DROP INDEX IF EXISTS patient_portal_appointments_active_patient_slot_uidx;
++DROP INDEX IF EXISTS patient_portal_appointments_active_slot_idx;
++
++CREATE UNIQUE INDEX IF NOT EXISTS patient_portal_appointments_active_slot_unique
++  ON patient_portal_appointments (dentist_id, appointment_date, appointment_time)
++  WHERE status NOT IN ('cancelled', 'no_show', 'rescheduled');
+diff --git a/backend/package.json b/backend/package.json
+index ab45fd1..b0cfe4d 100644
+--- a/backend/package.json
++++ b/backend/package.json
+@@ -6,7 +6,9 @@
+   "scripts": {
+     "start": "node scripts/run-start.js",
+     "start:backend": "node scripts/run-start.js",
+-    "start:prod": "node scripts/migrate-queue-day-closure.js && node scripts/migrate-document-upload-consent.js && node scripts/migrate-appointment-booking-limits.js && node scripts/migrate-dental-document-retention.js && node scripts/migrate-queue-sms-called-approaching.js && node server.js",
++    "start:prod": "node scripts/migrate-queue-day-closure.js && node scripts/migrate-document-upload-consent.js && node scripts/migrate-appointment-booking-limits.js && node scripts/migrate-dental-document-retention.js && node scripts/migrate-queue-sms-called-approaching.js && node scripts/migrate-slot-capacity.js && node server.js",
++    "migrate:slot-capacity": "node scripts/migrate-slot-capacity.js",
++    "migrate:slot-capacity:rollback": "node scripts/migrate-slot-capacity.js --rollback",
+     "test": "node --test",
+     "migrate:users": "node scripts/migrate-users.js",
+     "migrate:otp": "node scripts/migrate-otp.js",
+@@ -77,7 +79,7 @@
+     "migrate:document-upload-consent": "node scripts/migrate-document-upload-consent.js",
+     "migrate:appointment-booking-limits": "node scripts/migrate-appointment-booking-limits.js",
+     "migrate:dental-document-retention": "node scripts/migrate-dental-document-retention.js",
+-    "migrate": "npm run migrate:users && npm run migrate:otp && npm run migrate:portal && npm run migrate:password-reset && npm run migrate:staff-portal && npm run migrate:admin-portal && npm run migrate:dentist-portal && npm run migrate:document-sync && npm run migrate:admin-command-center && npm run migrate:clinical-records && npm run migrate:staff-operations && npm run migrate:patient-sms && npm run migrate:paper-gaps && npm run migrate:dental-chart && npm run migrate:dependent-eligibility && npm run migrate:admin-dashboard-updates && npm run migrate:walkin-qr && npm run migrate:queue-check-in-method && npm run migrate:appointment-services && npm run migrate:expand-clinic-services && npm run migrate:clinical-next-appointment && npm run migrate:patient-clinic-ids && npm run migrate:patient-id-year-month && npm run migrate:patient-data-sync && npm run migrate:dentist-notifications && npm run migrate:patient-notification-entities && npm run migrate:queue-wait-estimates && npm run migrate:visit-multiple-procedures && npm run migrate:clinic-schedule && npm run migrate:account-dependents && npm run migrate:patient-ai-conversations && npm run migrate:daily-queue-numbers && npm run migrate:dental-wellness && npm run migrate:ai-usage && npm run migrate:admin-backups && npm run migrate:admin-backup-offsite && npm run migrate:dental-authorizations && npm run migrate:patient-medical-documents && npm run migrate:appointment-lifecycle && npm run migrate:medical-document-types && npm run migrate:appointment-sms-reminders && npm run migrate:prescriptions && npm run migrate:clinic-branches && npm run migrate:branch-operations && npm run migrate:patient-branch-booking && npm run migrate:branch-check-in && npm run migrate:record-access && npm run migrate:prescription-branches && npm run migrate:hmo-verification && npm run migrate:queue-day-closure && npm run migrate:appointment-booking-services && npm run migrate:queue-sms-called-approaching && npm run migrate:appointment-visit-origin && npm run migrate:document-upload-consent && npm run migrate:appointment-booking-limits && npm run migrate:dental-document-retention",
++    "migrate": "npm run migrate:users && npm run migrate:otp && npm run migrate:portal && npm run migrate:password-reset && npm run migrate:staff-portal && npm run migrate:admin-portal && npm run migrate:dentist-portal && npm run migrate:document-sync && npm run migrate:admin-command-center && npm run migrate:clinical-records && npm run migrate:staff-operations && npm run migrate:patient-sms && npm run migrate:paper-gaps && npm run migrate:dental-chart && npm run migrate:dependent-eligibility && npm run migrate:admin-dashboard-updates && npm run migrate:walkin-qr && npm run migrate:queue-check-in-method && npm run migrate:appointment-services && npm run migrate:expand-clinic-services && npm run migrate:clinical-next-appointment && npm run migrate:patient-clinic-ids && npm run migrate:patient-id-year-month && npm run migrate:patient-data-sync && npm run migrate:dentist-notifications && npm run migrate:patient-notification-entities && npm run migrate:queue-wait-estimates && npm run migrate:visit-multiple-procedures && npm run migrate:clinic-schedule && npm run migrate:account-dependents && npm run migrate:patient-ai-conversations && npm run migrate:daily-queue-numbers && npm run migrate:dental-wellness && npm run migrate:ai-usage && npm run migrate:admin-backups && npm run migrate:admin-backup-offsite && npm run migrate:dental-authorizations && npm run migrate:patient-medical-documents && npm run migrate:appointment-lifecycle && npm run migrate:medical-document-types && npm run migrate:appointment-sms-reminders && npm run migrate:prescriptions && npm run migrate:clinic-branches && npm run migrate:branch-operations && npm run migrate:patient-branch-booking && npm run migrate:branch-check-in && npm run migrate:record-access && npm run migrate:prescription-branches && npm run migrate:hmo-verification && npm run migrate:queue-day-closure && npm run migrate:appointment-booking-services && npm run migrate:queue-sms-called-approaching && npm run migrate:appointment-visit-origin && npm run migrate:document-upload-consent && npm run migrate:appointment-booking-limits && npm run migrate:dental-document-retention && npm run migrate:slot-capacity",
+     "backup:scheduled": "node scripts/run-scheduled-backup.js",
+     "backup:s3-mock": "node scripts/s3-compat-mock.js",
+     "seed:staff": "node scripts/seed-staff.js",
+diff --git a/backend/routes/staffPortal.js b/backend/routes/staffPortal.js
+index 6194938..1aca4c1 100644
+--- a/backend/routes/staffPortal.js
++++ b/backend/routes/staffPortal.js
+@@ -2775,7 +2775,7 @@ function createStaffPortalRouter({
+             },
+           });
+         }
+-        const allowWalkIn = method === "rfid";
++        const allowWalkIn = method === "rfid" || method === "qr";
+         const resolved = await staffCheckIn.resolveAppointmentForCheckIn(client, patient, {
+           allowWalkIn,
+           branchId: req.branchAccess?.activeBranch?.id || null,
+diff --git a/backend/scripts/migrate-slot-capacity.js b/backend/scripts/migrate-slot-capacity.js
+new file mode 100644
+index 0000000..da10870
+--- /dev/null
++++ b/backend/scripts/migrate-slot-capacity.js
+@@ -0,0 +1,29 @@
++"use strict";
++
++const fs = require("fs");
++const path = require("path");
++const db = require("../db");
++
++async function migrate() {
++  const sqlPath = path.join(__dirname, "..", "migrations", "073_slot_patient_capacity.sql");
++  await db.query(fs.readFileSync(sqlPath, "utf8"));
++  console.log("Applied migrations/073_slot_patient_capacity.sql");
++}
++
++async function rollback() {
++  const sqlPath = path.join(__dirname, "..", "migrations", "073_slot_patient_capacity_rollback.sql");
++  await db.query(fs.readFileSync(sqlPath, "utf8"));
++  console.log("Reversed migrations/073_slot_patient_capacity.sql");
++}
++
++if (require.main === module) {
++  const reversing = process.argv.includes("--rollback");
++  (reversing ? rollback() : migrate())
++    .then(() => process.exit(0))
++    .catch((error) => {
++      console.error(reversing ? "Slot capacity rollback failed:" : "Slot capacity migration failed:", error.message);
++      process.exit(1);
++    });
++}
++
++module.exports = { migrate, rollback };
+diff --git a/backend/services/branchCheckIn.js b/backend/services/branchCheckIn.js
+index 4a76e71..a96553b 100644
+--- a/backend/services/branchCheckIn.js
++++ b/backend/services/branchCheckIn.js
+@@ -21,6 +21,7 @@ const QUEUE_ORDER_SQL = `
+   CASE WHEN queue.status IN ('dentist', 'preparing') THEN queue.position ELSE 0 END,
+   appointment.appointment_date ASC NULLS LAST,
+   appointment.appointment_time ASC NULLS LAST,
++  queue.checked_in_at ASC NULLS LAST,
+   appointment.created_at ASC NULLS LAST,
+   appointment.id ASC,
+   queue.id ASC
+@@ -156,6 +157,7 @@ async function resequenceWaitingPositions(client, branchId) {
+                 ROW_NUMBER() OVER (
+                   ORDER BY appointment.appointment_date ASC,
+                            appointment.appointment_time ASC NULLS LAST,
++                           queue.checked_in_at ASC NULLS LAST,
+                            appointment.created_at ASC,
+                            appointment.id ASC,
+                            queue.id ASC
+diff --git a/backend/services/patientBranchBooking.js b/backend/services/patientBranchBooking.js
+index c70d0ac..3caf937 100644
+--- a/backend/services/patientBranchBooking.js
++++ b/backend/services/patientBranchBooking.js
+@@ -198,7 +198,7 @@ async function dentistIsFree(client, dentistId, date, time, ignoreAppointmentId,
+          AND ($3::bigint IS NULL OR id <> $3)`,
+       [dentistId, date, ignoreAppointmentId || null]
+     );
+-    return !result.rows.some((row) =>
++    const overlapping = result.rows.filter((row) =>
+       timesOverlap(
+         time,
+         durationMinutes,
+@@ -207,20 +207,20 @@ async function dentistIsFree(client, dentistId, date, time, ignoreAppointmentId,
+         clinicSchedule.DEFAULTS.slotMinutes
+       )
+     );
++    return overlapping.length < clinicSchedule.SLOT_CAPACITY;
+   } catch (error) {
+     if (error?.code !== "42703") throw error;
+     const result = await client.query(
+-      `SELECT id
++      `SELECT COUNT(*)::int AS count
+        FROM patient_portal_appointments
+        WHERE dentist_id = $1
+          AND appointment_date = $2::date
+          AND appointment_time = $3::time
+          AND status NOT IN ('cancelled', 'no_show', 'rescheduled')
+-         AND ($4::bigint IS NULL OR id <> $4)
+-       LIMIT 1`,
++         AND ($4::bigint IS NULL OR id <> $4)`,
+       [dentistId, date, time, ignoreAppointmentId || null]
+     );
+-    return result.rows.length === 0;
++    return Number(result.rows[0]?.count || 0) < clinicSchedule.SLOT_CAPACITY;
+   }
+ }
+ 
+diff --git a/backend/services/staffCheckIn.js b/backend/services/staffCheckIn.js
+index 1ac4645..0d213cf 100644
+--- a/backend/services/staffCheckIn.js
++++ b/backend/services/staffCheckIn.js
+@@ -620,24 +620,16 @@ async function ensureAppointmentLinkedToCatalogDentist(client, appointment) {
+     return appointment;
+   }
+   const dentist = normalizeWalkInDentist(await resolveWalkInDentist(client));
+-  const slot = await nextOpenWalkInSlot(
+-    client,
+-    dentist.dentistId,
+-    appointment.appointment_date,
+-    appointment.appointment_time || "09:00:00"
+-  );
+   const updated = await client.query(
+     `UPDATE patient_portal_appointments
+-     SET dentist_id = COALESCE(NULLIF(BTRIM($1), ''), $5),
+-         dentist_name = COALESCE(NULLIF(BTRIM($2), ''), $6),
+-         appointment_time = $3::time,
++     SET dentist_id = COALESCE(NULLIF(BTRIM($1), ''), $4),
++         dentist_name = COALESCE(NULLIF(BTRIM($2), ''), $5),
+          updated_at = CURRENT_TIMESTAMP
+-     WHERE id = $4
++     WHERE id = $3
+      RETURNING *`,
+     [
+       dentist.dentistId,
+       dentist.dentistName,
+-      slot,
+       appointment.id,
+       DEFAULT_WALK_IN_DENTIST_ID,
+       DEFAULT_WALK_IN_DENTIST_NAME,
+-- 
+2.43.0
+
