@@ -16,7 +16,11 @@ test("chat launcher stays lower-right and keeps the AI help hint dismissible", (
   assert.match(widget, /safe-area-inset-bottom/);
   assert.match(widget, /fab.top - FAB_GAP - BUBBLE_SIZE/);
   assert.doesNotMatch(widget, /mobile \? 6/);
+  assert.match(widget, /patient-assistant__hint-shape/);
+  assert.match(widget, /patient-assistant__hint-tail/);
   assert.match(css, /\.patient-assistant__hint/);
+  assert.match(css, /\.patient-assistant__hint-tail/);
   assert.match(css, /patient-assistant-hint-in/);
   assert.doesNotMatch(css, /patient-assistant__hint[^{]*\{[^}]*animation:[^;]*infinite/);
+  assert.doesNotMatch(css, /\.patient-assistant__hint\s*\{[^}]*border-radius:\s*14px/);
 });

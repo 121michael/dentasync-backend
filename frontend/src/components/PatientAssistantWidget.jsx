@@ -151,9 +151,18 @@ function hintMetrics(bubble) {
   const view = viewportBox();
   const insets = edgeInsets();
   const narrow = view.width <= 430;
-  const width = Math.min(narrow ? view.width - insets.left - insets.right : 248, view.width - insets.left - insets.right);
-  const left = Math.max(view.left + insets.left, view.left + view.width - insets.right - width);
-  const top = Math.max(view.top + insets.top, bubble.y - (narrow ? 76 : 72));
+  const maxWidth = Math.max(168, view.width - insets.left - insets.right - 12);
+  const width = Math.min(narrow ? 214 : 232, maxWidth);
+  const cloudHeight = narrow ? 96 : 82;
+  const tail = 16;
+  const gap = 8;
+  let left = bubble.x + BUBBLE_SIZE - width + 8;
+  const minLeft = view.left + insets.left;
+  const maxLeft = view.left + view.width - insets.right - width;
+  left = Math.min(Math.max(left, minLeft), Math.max(minLeft, maxLeft));
+  let top = bubble.y - cloudHeight - tail - gap;
+  const minTop = view.top + insets.top;
+  if (top < minTop) top = minTop;
   return {
     left: Math.round(left),
     top: Math.round(top),
@@ -354,6 +363,12 @@ export function PatientAssistantWidget() {
             width: `${hintBox.width}px`,
           }}
         >
+          <svg className="patient-assistant__hint-shape" viewBox="0 0 200 84" preserveAspectRatio="none" aria-hidden="true">
+            <path
+              vectorEffect="non-scaling-stroke"
+              d="M38 46C18 48 6 36 18 24C12 10 34 2 52 12C64 1 94 0 108 12C122 0 158 2 168 16C188 12 202 28 188 42C204 54 186 72 162 66C150 82 110 84 94 68C76 82 40 78 30 64C10 70 6 58 38 46Z"
+            />
+          </svg>
           <p>{HELP_HINT_TEXT}</p>
           <button
             type="button"
@@ -363,6 +378,10 @@ export function PatientAssistantWidget() {
           >
             <X size={14} strokeWidth={2.2} />
           </button>
+          <span className="patient-assistant__hint-tail" aria-hidden="true">
+            <i />
+            <i />
+          </span>
         </div>
       ) : null}
 

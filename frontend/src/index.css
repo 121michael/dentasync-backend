@@ -11036,19 +11036,48 @@ body.is-queue-display .staff-mobile-nav {
   z-index: 24;
   display: flex;
   align-items: flex-start;
-  gap: 0.4rem;
-  padding: 0.55rem 0.45rem 0.55rem 0.7rem;
-  border: 1px solid color-mix(in srgb, var(--amethyst-500) 22%, transparent);
-  border-radius: 14px;
+  gap: 0.35rem;
+  min-height: 4.7rem;
+  padding: 1.05rem 0.55rem 0.95rem 0.95rem;
+  border: 0;
+  border-radius: 0;
   color: var(--amethyst-900, #3b1760);
-  background: color-mix(in srgb, #fff 92%, var(--amethyst-100));
-  box-shadow: 0 8px 18px rgba(62, 24, 98, 0.14);
-  max-width: calc(100vw - 1.25rem - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  background: transparent;
+  box-shadow: none;
+  filter: drop-shadow(0 8px 14px rgba(62, 24, 98, 0.16));
+  max-width: calc(100vw - 1.5rem - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  overflow: visible;
+  pointer-events: none;
   animation: patient-assistant-hint-in 280ms ease;
 }
 
+.patient-assistant__hint-shape {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.patient-assistant__hint-shape path {
+  fill: color-mix(in srgb, #fff 94%, var(--amethyst-100, #f3e9ff));
+  stroke: color-mix(in srgb, var(--amethyst-500, #8b5cc8) 48%, #fff);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.patient-assistant__hint p,
+.patient-assistant__hint-dismiss {
+  position: relative;
+  z-index: 1;
+  pointer-events: auto;
+}
+
 .patient-assistant__hint p {
-  margin: 0;
+  margin: 0.15rem 0 0;
   flex: 1 1 auto;
   font-size: 0.78rem;
   line-height: 1.35;
@@ -11057,10 +11086,11 @@ body.is-queue-display .staff-mobile-nav {
 
 .patient-assistant__hint-dismiss {
   display: grid;
-  width: 1.5rem;
-  height: 1.5rem;
+  width: 1.75rem;
+  height: 1.75rem;
   flex: 0 0 auto;
   place-items: center;
+  margin-top: 0.05rem;
   padding: 0;
   border: 0;
   border-radius: 999px;
@@ -11077,6 +11107,46 @@ body.is-queue-display .staff-mobile-nav {
 .patient-assistant__hint-dismiss:focus-visible {
   outline: 2px solid var(--amethyst-600);
   outline-offset: 1px;
+}
+
+.patient-assistant__hint-tail {
+  position: absolute;
+  right: 1.15rem;
+  bottom: -0.15rem;
+  z-index: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 0.18rem;
+  pointer-events: none;
+}
+
+.patient-assistant__hint-tail i {
+  display: block;
+  border-radius: 50%;
+  background: color-mix(in srgb, #fff 94%, var(--amethyst-100, #f3e9ff));
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--amethyst-500, #8b5cc8) 48%, #fff);
+}
+
+.patient-assistant__hint-tail i:first-child {
+  width: 0.58rem;
+  height: 0.58rem;
+}
+
+.patient-assistant__hint-tail i:last-child {
+  width: 0.36rem;
+  height: 0.36rem;
+  margin-bottom: -0.48rem;
+}
+
+@media (max-width: 430px) {
+  .patient-assistant__hint {
+    min-height: 5.35rem;
+    padding: 1.15rem 0.45rem 1.05rem 0.85rem;
+  }
+
+  .patient-assistant__hint p {
+    font-size: 0.74rem;
+  }
 }
 
 @keyframes patient-assistant-hint-in {
@@ -11347,8 +11417,16 @@ body.is-queue-display .staff-mobile-nav {
 
 .portal-shell[data-theme="dark"] .patient-assistant__hint {
   color: #f4ecff;
+  background: transparent;
+  border-color: transparent;
+}
+
+.portal-shell[data-theme="dark"] .patient-assistant__hint-shape path,
+.portal-shell[data-theme="dark"] .patient-assistant__hint-tail i {
+  fill: color-mix(in srgb, var(--surface-solid) 88%, #2a1840);
+  stroke: var(--border-strong);
   background: color-mix(in srgb, var(--surface-solid) 88%, #2a1840);
-  border-color: var(--border-strong);
+  box-shadow: 0 0 0 1.5px var(--border-strong);
 }
 
 .portal-shell[data-theme="dark"] .patient-assistant__panel {
