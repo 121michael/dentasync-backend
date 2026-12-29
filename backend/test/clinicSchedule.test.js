@@ -57,9 +57,41 @@ test("slots are generated inside operating hours and skip booked or unavailable 
     new Map([["12:00", "unavailable"]]),
     new Map([["11:00", 1]])
   );
-  assert.equal(slots.find((slot) => slot.time === "11:00").status, "booked");
+  assert.equal(slots.find((slot) => slot.time === "11:00").status, "available");
+  assert.equal(slots.find((slot) => slot.time === "11:00").occupied, 1);
+  assert.equal(slots.find((slot) => slot.time === "11:00").bookable, true);
   assert.equal(slots.find((slot) => slot.time === "12:00").status, "unavailable");
   assert.equal(slots.find((slot) => slot.time === "11:30").bookable, true);
+  const fullEleven = clinicSchedule.buildSlots(
+    hours,
+    clinicSchedule.DEFAULTS,
+    new Map(),
+    new Map([["11:00", 2]])
+  );
+  assert.equal(fullEleven.find((slot) => slot.time === "11:00").status, "booked");
+  assert.equal(fullEleven.find((slot) => slot.time === "11:00").bookable, false);
+  assert.equal(
+    clinicSchedule.nearestLaterBookableSlot(
+      hours,
+      clinicSchedule.DEFAULTS,
+      new Map(),
+      new Map([["11:00", 2]]),
+      0,
+      "11:00"
+    ),
+    "11:30"
+  );
+  assert.equal(
+    clinicSchedule.nearestLaterBookableSlot(
+      { closed: false, open: "11:00", close: "11:30" },
+      clinicSchedule.DEFAULTS,
+      new Map(),
+      new Map([["11:00", 2]]),
+      0,
+      "11:00"
+    ),
+    null
+  );
   assert.equal(clinicSchedule.isSlotBookable(hours, clinicSchedule.DEFAULTS, new Map(), new Map(), "16:00"), false);
   assert.equal(
     clinicSchedule.isSlotBookable({ ...hours, closed: true }, clinicSchedule.DEFAULTS, new Map(), new Map(), "11:00"),

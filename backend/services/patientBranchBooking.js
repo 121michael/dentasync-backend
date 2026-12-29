@@ -171,17 +171,16 @@ async function dentistsForBranch(client, branchId, catalog) {
 async function dentistIsFree(client, dentistId, date, time, ignoreAppointmentId) {
   if (!time) return true;
   const result = await client.query(
-    `SELECT id
+    `SELECT COUNT(*)::int AS count
      FROM patient_portal_appointments
      WHERE dentist_id = $1
        AND appointment_date = $2::date
        AND appointment_time = $3::time
        AND status NOT IN ('cancelled', 'no_show', 'rescheduled')
-       AND ($4::bigint IS NULL OR id <> $4)
-     LIMIT 1`,
+       AND ($4::bigint IS NULL OR id <> $4)`,
     [dentistId, date, time, ignoreAppointmentId || null]
   );
-  return result.rows.length === 0;
+  return Number(result.rows[0]?.count || 0) < clinicSchedule.SLOT_PATIENT_CAPACITY;
 }
 
 async function chooseDentist(client, { branchId, date, time, catalog, ignoreAppointmentId }) {
@@ -533,6 +532,7 @@ module.exports = {
   NO_BRANCHES_MESSAGE,
   schedulePhrase,
   applyPatientBranchBookingSchema,
+  lockBookingDay,
   publicBranchChoices,
   resolveBookingBranch,
   availabilityForBranch,

@@ -5,6 +5,8 @@ const { safeRecalculateQueueWaitEstimates } = require("./queueWaitPrediction");
 const queueNumbers = require("./queueNumbers");
 const branchAccess = require("./branchAccess");
 const branchCheckIn = require("./branchCheckIn");
+const clinicSchedule = require("./clinicSchedule");
+const patientBranchBooking = require("./patientBranchBooking");
 
 function stringValue(value, maxLength = 500) {
   if (typeof value !== "string" && typeof value !== "number") {
@@ -551,29 +553,29 @@ async function resolveWalkInDentist(client) {
   return defaultWalkInDentist();
 }
 
-async function nextOpenWalkInSlot(client, dentistId, appointmentDate, preferredTime) {
-  let candidate = preferredTime;
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    const conflict = await client.query(
-      `SELECT id
-       FROM patient_portal_appointments
-       WHERE dentist_id = $1
-         AND appointment_date = $2
-         AND appointment_time = $3::time
-         AND status NOT IN ('cancelled', 'no_show')
-       LIMIT 1`,
-      [dentistId, appointmentDate, candidate]
-    );
-    if (!conflict.rows.length) {
-      return candidate;
-    }
-    const bumped = await client.query(
-      `SELECT TO_CHAR(($1::time + ($2 || ' seconds')::interval), 'HH24:MI:SS') AS next_time`,
-      [candidate, String(attempt + 1)]
-    );
-    candidate = bumped.rows[0]?.next_time || candidate;
+async function nextOpenWalkInSlot(client, branchId, appointmentDate, preferredTime) {
+  const scopedBranchId = await concreteBranchId(client, branchId);
+  await patientBranchBooking.lockBookingDay(client, scopedBranchId, appointmentDate);
+  const defaults = await clinicSchedule.loadDefaults(client);
+  const dayMap = await clinicSchedule.loadDayMap(client, appointmentDate, appointmentDate, scopedBranchId);
+  const hours = clinicSchedule.resolveOperatingHours(appointmentDate, dayMap.get(appointmentDate), defaults);
+  const savedSlots = await clinicSchedule.loadSlotMap(client, appointmentDate, scopedBranchId);
+  const bookedTimes = await clinicSchedule.loadBookedTimes(client, appointmentDate, scopedBranchId);
+  const dateOnlyCount = await clinicSchedule.loadDateOnlyCount(client, appointmentDate, scopedBranchId);
+  const slot = clinicSchedule.nearestLaterBookableSlot(
+    hours,
+    defaults,
+    savedSlots,
+    bookedTimes,
+    dateOnlyCount,
+    preferredTime
+  );
+  if (!slot) {
+    const error = new Error(clinicSchedule.NO_WALK_IN_SLOTS_MESSAGE);
+    error.status = 409;
+    throw error;
   }
-  return candidate;
+  return slot;
 }
 
 async function ensureAppointmentLinkedToCatalogDentist(client, appointment) {
@@ -583,24 +585,16 @@ async function ensureAppointmentLinkedToCatalogDentist(client, appointment) {
     return appointment;
   }
   const dentist = normalizeWalkInDentist(await resolveWalkInDentist(client));
-  const slot = await nextOpenWalkInSlot(
-    client,
-    dentist.dentistId,
-    appointment.appointment_date,
-    appointment.appointment_time || "09:00:00"
-  );
   const updated = await client.query(
     `UPDATE patient_portal_appointments
-     SET dentist_id = COALESCE(NULLIF(BTRIM($1), ''), $5),
-         dentist_name = COALESCE(NULLIF(BTRIM($2), ''), $6),
-         appointment_time = $3::time,
+     SET dentist_id = COALESCE(NULLIF(BTRIM($1), ''), $4),
+         dentist_name = COALESCE(NULLIF(BTRIM($2), ''), $5),
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $4
+     WHERE id = $3
      RETURNING *`,
     [
       dentist.dentistId,
       dentist.dentistName,
-      slot,
       appointment.id,
       DEFAULT_WALK_IN_DENTIST_ID,
       DEFAULT_WALK_IN_DENTIST_NAME,
@@ -613,48 +607,60 @@ async function ensureAppointmentLinkedToCatalogDentist(client, appointment) {
   return row;
 }
 
-async function createWalkInAppointmentForPatient(client, patient, { branchId = null } = {}) {
+async function createWalkInAppointmentForPatient(client, patient, { branchId = null, preferredTime = null, appointmentDate = null } = {}) {
   const clinicTz = process.env.CLINIC_TIMEZONE || "Asia/Manila";
   const clock = await client.query(
     `SELECT (CURRENT_TIMESTAMP AT TIME ZONE $1)::date AS clinic_today,
             TO_CHAR((CURRENT_TIMESTAMP AT TIME ZONE $1), 'HH24:MI:SS') AS clinic_time`,
     [clinicTz]
   );
-  const appointmentDate = clock.rows[0].clinic_today;
-  const preferredTime = clock.rows[0].clinic_time;
+  const day = appointmentDate || clock.rows[0].clinic_today;
+  const preferred = preferredTime || clock.rows[0].clinic_time;
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext('queue-patient'), hashtext($1::text))`, [
+    String(patient.id),
+  ]);
+  const existing = await findAppointmentForCheckIn(client, { patientId: patient.id, branchId });
+  if (existing) {
+    existing._walkInCreated = false;
+    return existing;
+  }
   const dentist = normalizeWalkInDentist(await resolveWalkInDentist(client));
-  const appointmentTime = await nextOpenWalkInSlot(
-    client,
-    dentist.dentistId,
-    appointmentDate,
-    preferredTime
-  );
+  const appointmentTime = await nextOpenWalkInSlot(client, branchId, day, preferred);
 
   const scopedBranchId = await concreteBranchId(client, branchId);
-  const inserted = await client.query(
-    `INSERT INTO patient_portal_appointments (
-       user_id, service_id, service_name, dentist_id, dentist_name,
-       appointment_date, appointment_time, coverage_type, estimated_cost, notes, status, branch_id
-     ) VALUES (
-       $1, 'general-consultation', 'Walk-in Consultation',
-       COALESCE(NULLIF(BTRIM($2), ''), $8),
-       COALESCE(NULLIF(BTRIM($3), ''), $9),
-       $4, $5::time, 'self_pay', $6, $7, 'confirmed', $10
-     )
-     RETURNING *`,
-    [
-      String(patient.id),
-      dentist.dentistId,
-      dentist.dentistName,
-      appointmentDate,
-      appointmentTime,
-      800,
-      "Auto-created from RFID walk-in check-in.",
-      DEFAULT_WALK_IN_DENTIST_ID,
-      DEFAULT_WALK_IN_DENTIST_NAME,
-      scopedBranchId,
-    ]
-  );
+  let inserted;
+  try {
+    inserted = await client.query(
+      `INSERT INTO patient_portal_appointments (
+         user_id, service_id, service_name, dentist_id, dentist_name,
+         appointment_date, appointment_time, coverage_type, estimated_cost, notes, status, branch_id
+       ) VALUES (
+         $1, 'general-consultation', 'Walk-in Consultation',
+         COALESCE(NULLIF(BTRIM($2), ''), $8),
+         COALESCE(NULLIF(BTRIM($3), ''), $9),
+         $4, $5::time, 'self_pay', $6, $7, 'confirmed', $10
+       )
+       RETURNING *`,
+      [
+        String(patient.id),
+        dentist.dentistId,
+        dentist.dentistName,
+        day,
+        appointmentTime,
+        800,
+        "Auto-created from RFID walk-in check-in.",
+        DEFAULT_WALK_IN_DENTIST_ID,
+        DEFAULT_WALK_IN_DENTIST_NAME,
+        scopedBranchId,
+      ]
+    );
+  } catch (error) {
+    if (error.code !== "23505") throw error;
+    const existingAfterConflict = await findAppointmentForCheckIn(client, { patientId: patient.id, branchId });
+    if (!existingAfterConflict) throw error;
+    existingAfterConflict._walkInCreated = false;
+    return existingAfterConflict;
+  }
 
   const appointment = inserted.rows[0];
   appointment.patient_name = `${patient.first_name || ""} ${patient.last_name || ""}`.trim();
@@ -690,6 +696,9 @@ async function findTodayAppointmentOutsideBranch(client, patientId, branchId) {
 }
 
 async function resolveAppointmentForCheckIn(client, patient, { allowWalkIn = false, branchId = null } = {}) {
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext('queue-patient'), hashtext($1::text))`, [
+    String(patient.id),
+  ]);
   let existing = await findAppointmentForCheckIn(client, { patientId: patient.id, branchId });
   if (!existing) {
     const elsewhere = await findTodayAppointmentOutsideBranch(client, patient.id, branchId);
@@ -917,6 +926,9 @@ async function performStaffCheckIn(client, { appointment, staff, notifyClinicSta
     method: checkInMethod,
     patientId,
   });
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext('queue-patient'), hashtext($1::text))`, [
+    String(appointment.user_id),
+  ]);
   const existingForPatient = await findActiveQueueForPatient(client, appointment.user_id, scopedBranchId);
   if (existingForPatient) {
     return {
@@ -1051,6 +1063,7 @@ module.exports = {
   diagnoseMissingCheckInAppointment,
   resolveAppointmentForCheckIn,
   createWalkInAppointmentForPatient,
+  nextOpenWalkInSlot,
   findAppointmentsForRfidLookup,
   findActiveQueueForPatient,
   performStaffCheckIn,
