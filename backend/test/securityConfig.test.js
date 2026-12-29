@@ -9,6 +9,8 @@ const {
   resolveAppSecrets,
   parseAllowedOrigins,
   createCorsOptions,
+  PRODUCTION_FRONTEND_ORIGIN,
+  LOCAL_DEV_ORIGINS,
 } = require("../lib/securityConfig");
 
 test("rejects known weak and short secrets", () => {
@@ -79,13 +81,23 @@ test("development falls back to labeled local secrets instead of legacy defaults
   assert.notEqual(secrets.jwtSecret, "your_super_secret_key_here");
 });
 
-test("CORS allowlist uses FRONTEND_URL and CORS_ORIGINS", () => {
+test("production CORS allowlist always includes PRODUCTION_FRONTEND_ORIGIN", () => {
+  const origins = parseAllowedOrigins({
+    NODE_ENV: "production",
+    FRONTEND_URL: "https://clinic.example",
+  });
+  assert.ok(origins.includes(PRODUCTION_FRONTEND_ORIGIN));
+  assert.ok(origins.includes("https://clinic.example"));
+});
+
+test("CORS allowlist unions FRONTEND_URL and CORS_ORIGINS", () => {
   assert.deepEqual(
     parseAllowedOrigins({
       NODE_ENV: "production",
       FRONTEND_URL: "https://clinic.example",
+      CORS_ORIGINS: "https://a.example, https://b.example",
     }),
-    ["https://clinic.example"]
+    ["https://a.example", "https://b.example", "https://clinic.example", PRODUCTION_FRONTEND_ORIGIN]
   );
 
   assert.deepEqual(
@@ -93,7 +105,7 @@ test("CORS allowlist uses FRONTEND_URL and CORS_ORIGINS", () => {
       NODE_ENV: "production",
       CORS_ORIGINS: "https://a.example, https://b.example",
     }),
-    ["https://a.example", "https://b.example"]
+    ["https://a.example", "https://b.example", PRODUCTION_FRONTEND_ORIGIN]
   );
 
   assert.deepEqual(
@@ -101,7 +113,7 @@ test("CORS allowlist uses FRONTEND_URL and CORS_ORIGINS", () => {
       NODE_ENV: "production",
       FRONTEND_URL: "https://clinic.example/reset-password",
     }),
-    ["https://clinic.example"]
+    ["https://clinic.example", PRODUCTION_FRONTEND_ORIGIN]
   );
 
   assert.deepEqual(
@@ -109,16 +121,25 @@ test("CORS allowlist uses FRONTEND_URL and CORS_ORIGINS", () => {
       NODE_ENV: "production",
       FRONTEND_URL: "https://clinic.example/",
     }),
-    ["https://clinic.example"]
+    ["https://clinic.example", PRODUCTION_FRONTEND_ORIGIN]
   );
+});
+
+test("API FRONTEND_URL still allows the production web origin", () => {
+  const origins = parseAllowedOrigins({
+    NODE_ENV: "production",
+    FRONTEND_URL: "https://dentasync-hg2x.onrender.com",
+  });
+  assert.ok(origins.includes("https://dentasync-hg2x.onrender.com"));
+  assert.ok(origins.includes(PRODUCTION_FRONTEND_ORIGIN));
 
   const options = createCorsOptions({
     NODE_ENV: "production",
-    FRONTEND_URL: "https://clinic.example",
+    FRONTEND_URL: "https://dentasync-hg2x.onrender.com",
   });
 
   let allowed;
-  options.origin("https://clinic.example", (_err, value) => {
+  options.origin(PRODUCTION_FRONTEND_ORIGIN, (_err, value) => {
     allowed = value;
   });
   assert.equal(allowed, true);
@@ -128,11 +149,29 @@ test("CORS allowlist uses FRONTEND_URL and CORS_ORIGINS", () => {
   });
   assert.equal(allowed, false);
 
-  assert.throws(
-    () =>
-      createCorsOptions({
-        NODE_ENV: "production",
-      }),
-    /FRONTEND_URL|CORS_ORIGINS/
-  );
+  const clinicOptions = createCorsOptions({
+    NODE_ENV: "production",
+    FRONTEND_URL: "https://clinic.example",
+  });
+  clinicOptions.origin("https://clinic.example", (_err, value) => {
+    allowed = value;
+  });
+  assert.equal(allowed, true);
+  clinicOptions.origin("https://evil.example", (_err, value) => {
+    allowed = value;
+  });
+  assert.equal(allowed, false);
+});
+
+test("development CORS allowlist includes LOCAL_DEV_ORIGINS", () => {
+  assert.deepEqual(parseAllowedOrigins({ NODE_ENV: "development" }), LOCAL_DEV_ORIGINS);
+
+  const merged = parseAllowedOrigins({
+    NODE_ENV: "development",
+    FRONTEND_URL: "https://preview.example",
+  });
+  assert.ok(merged.includes("https://preview.example"));
+  for (const origin of LOCAL_DEV_ORIGINS) {
+    assert.ok(merged.includes(origin));
+  }
 });

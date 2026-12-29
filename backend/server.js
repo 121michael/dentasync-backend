@@ -87,12 +87,17 @@ if (process.env.TRUST_PROXY === "true" || process.env.NODE_ENV === "production")
 }
 
 const corsOptions = createCorsOptions(process.env);
-app.use(
-  cors({
-    origin: corsOptions.origin,
-    credentials: corsOptions.credentials,
-  })
-);
+const corsMiddleware = cors({
+  origin: corsOptions.origin,
+  credentials: corsOptions.credentials,
+  methods: corsOptions.methods,
+  allowedHeaders: corsOptions.allowedHeaders,
+  exposedHeaders: corsOptions.exposedHeaders,
+  optionsSuccessStatus: corsOptions.optionsSuccessStatus,
+  preflightContinue: corsOptions.preflightContinue,
+});
+app.use(corsMiddleware);
+app.options(/.*/, corsMiddleware);
 app.use(applySecurityHeaders);
 app.use(express.json({ limit: "1mb" }));
 

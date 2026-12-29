@@ -139,27 +139,44 @@ function normalizeOrigin(value) {
   }
 }
 
-function parseAllowedOrigins(env = process.env) {
-  const raw = env.CORS_ORIGINS || env.FRONTEND_URL || "";
-  const fromEnv = String(raw)
+const PRODUCTION_FRONTEND_ORIGIN = "https://dentasync-web.onrender.com";
+
+const LOCAL_DEV_ORIGINS = [
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+];
+
+const CORS_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+
+const CORS_ALLOWED_HEADERS = [
+  "Authorization",
+  "Content-Type",
+  "Accept",
+  "X-DentaSync-Branch",
+];
+
+const CORS_EXPOSED_HEADERS = ["Content-Disposition"];
+
+function splitOriginList(raw) {
+  return String(raw || "")
     .split(",")
     .map((value) => normalizeOrigin(value))
     .filter(Boolean);
+}
 
-  if (fromEnv.length) {
-    return [...new Set(fromEnv)];
+function parseAllowedOrigins(env = process.env) {
+  const origins = [...splitOriginList(env.CORS_ORIGINS), ...splitOriginList(env.FRONTEND_URL)];
+
+  if (isProductionLike(env)) {
+    // Always allow the production SPA, even when FRONTEND_URL is the API host.
+    origins.push(PRODUCTION_FRONTEND_ORIGIN);
+  } else {
+    origins.push(...LOCAL_DEV_ORIGINS);
   }
 
-  if (!isProductionLike(env)) {
-    return [
-      "http://localhost:5173",
-      "http://127.0.0.1:5173",
-      "http://localhost:3000",
-      "http://127.0.0.1:3000",
-    ];
-  }
-
-  return [];
+  return [...new Set(origins)];
 }
 
 function createCorsOptions(env = process.env) {
@@ -187,6 +204,11 @@ function createCorsOptions(env = process.env) {
       return callback(null, false);
     },
     credentials: true,
+    methods: CORS_METHODS,
+    allowedHeaders: CORS_ALLOWED_HEADERS,
+    exposedHeaders: CORS_EXPOSED_HEADERS,
+    optionsSuccessStatus: 204,
+    preflightContinue: false,
     allowedOrigins,
   };
 }
@@ -208,6 +230,11 @@ function applySecurityHeaders(req, res, next) {
 
 module.exports = {
   WEAK_SECRET_VALUES,
+  PRODUCTION_FRONTEND_ORIGIN,
+  LOCAL_DEV_ORIGINS,
+  CORS_METHODS,
+  CORS_ALLOWED_HEADERS,
+  CORS_EXPOSED_HEADERS,
   isProductionLike,
   isWeakSecret,
   normalizeLocalNpmStartEnv,
