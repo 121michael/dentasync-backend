@@ -1,0 +1,460 @@
+diff --git a/backend/routes/publicClinicInfo.js b/backend/routes/publicClinicInfo.js
+--- a/backend/routes/publicClinicInfo.js
++++ b/backend/routes/publicClinicInfo.js
+@@ -86,6 +86,7 @@
+     })),
+     hours: {
+       timezone: process.env.CLINIC_TIMEZONE || "Asia/Manila",
++      checkInClose: clinicSchedule.CHECK_IN_CLOSE,
+       weekly: [
+         { id: "weekday", days: [1, 2, 3, 4, 5], open: defaults.weekdayOpen, close: defaults.weekdayClose },
+         { id: "weekend", days: [6, 0], open: defaults.weekendOpen, close: defaults.weekendClose },
+diff --git a/backend/routes/staffPortal.js b/backend/routes/staffPortal.js
+--- a/backend/routes/staffPortal.js
++++ b/backend/routes/staffPortal.js
+@@ -2985,6 +2985,13 @@
+           return res.status(409).json({ message: "QR check-in is turned off for this clinic branch." });
+         }
+       }
++      try {
++        await staffCheckIn.assertCheckInWindow(db);
++      } catch (windowError) {
++        if (windowError.status === 409) {
++          return res.status(409).json({ message: windowError.message });
++        }
++        throw windowError;
++      }
+       const session = await staffWalkInQr.createWalkInQrSession(db, {
+         staffId: req.staff.id,
+         frontendOrigin: requestFrontendOrigin(req),
+diff --git a/backend/server.js b/backend/server.js
+--- a/backend/server.js
++++ b/backend/server.js
+@@ -226,6 +226,20 @@
+           ? "This QR code is no longer active."
+           : "This QR code is not valid.",
+         expiresAt: validity.session?.expires_at || null,
+       });
+     }
++    const clinicSchedule = require("./services/clinicSchedule");
++    const hours = await clinicSchedule.summarizeOperatingHours(db);
++    const clock = clinicSchedule.clinicClock(new Date());
++    const window = clinicSchedule.evaluateCheckInWindow(hours.todayHours, clock);
++    if (!window.ok) {
++      return res.status(409).json({
++        status: "closed",
++        message: window.message,
++        expiresAt: validity.session?.expires_at || null,
++        checkInClose: clinicSchedule.CHECK_IN_CLOSE,
++        timezone: clinicSchedule.clinicTimeZone(),
++      });
++    }
+     return res.json({
+       status: "valid",
+       expiresAt: validity.session.expires_at,
+       message: "Sign in with your patient account to complete clinic check-in.",
++      checkInClose: clinicSchedule.CHECK_IN_CLOSE,
++      timezone: clinicSchedule.clinicTimeZone(),
+     });
+   } catch (error) {
+     const { schemaError, logCheckInFailure } = require("./services/postgresTxn");
+diff --git a/backend/services/clinicSchedule.js b/backend/services/clinicSchedule.js
+--- a/backend/services/clinicSchedule.js
++++ b/backend/services/clinicSchedule.js
+@@ -96,6 +96,75 @@
+ function clinicTodayYmd(now = new Date()) {
+   return now.toLocaleDateString("en-CA", { timeZone: process.env.CLINIC_TIMEZONE || "Asia/Manila" });
+ }
+ 
++function clinicTimeZone() {
++  return process.env.CLINIC_TIMEZONE || "Asia/Manila";
++}
++
++// Bookable appointment slots still end at weekday/weekend close (4:00 PM).
++// RFID and QR walk-in check-in stay open until 6:00 PM clinic time.
++const CHECK_IN_CLOSE = "18:00";
++
++function clinicClock(now = new Date(), timeZone = clinicTimeZone()) {
++  const parts = new Intl.DateTimeFormat("en-GB", {
++    timeZone,
++    year: "numeric",
++    month: "2-digit",
++    day: "2-digit",
++    hour: "2-digit",
++    minute: "2-digit",
++    second: "2-digit",
++    hourCycle: "h23",
++  }).formatToParts(now);
++  const value = (type) => parts.find((part) => part.type === type)?.value;
++  const time = `${value("hour")}:${value("minute")}`;
++  const seconds = Number(value("second")) || 0;
++  return {
++    ymd: `${value("year")}-${value("month")}-${value("day")}`,
++    time,
++    timeWithSeconds: `${time}:${String(seconds).padStart(2, "0")}`,
++    minutes: toMinutes(time),
++    seconds,
++    timeZone,
++  };
++}
++
++function clockTotalSeconds(clock) {
++  return (Number(clock.minutes) || 0) * 60 + (Number(clock.seconds) || 0);
++}
++
++function evaluateCheckInWindow(hours, clock) {
++  if (!hours || hours.closed) {
++    return {
++      ok: false,
++      reason: "closed",
++      message: "The clinic is closed today. Check-in is not available.",
++    };
++  }
++  const nowSec = clockTotalSeconds(clock);
++  const openSec = (toMinutes(hours.open) ?? 0) * 60;
++  const closeSec = (toMinutes(CHECK_IN_CLOSE) ?? 18 * 60) * 60;
++  if (nowSec < openSec) {
++    return {
++      ok: false,
++      reason: "before_open",
++      message: `Walk-in check-in opens at ${formatClock(hours.open)}.`,
++    };
++  }
++  if (nowSec > closeSec) {
++    return {
++      ok: false,
++      reason: "after_close",
++      message: "Walk-in check-in closed at 6:00 PM. Please come back during clinic hours.",
++    };
++  }
++  return { ok: true, reason: "open", message: null };
++}
++
++function walkInAppointmentTime(hours, clock) {
++  if (!hours || hours.closed) return null;
++  const bookingClose = toMinutes(hours.close);
++  if (bookingClose == null || clock.minutes >= bookingClose) {
++    return null;
++  }
++  return clock.timeWithSeconds || `${clock.time}:00`;
++}
++
+ function compactHours(open, close) {
+   if (!open || !close) return "Closed";
+   if (open === "00:00" && close === "24:00") return "24h";
+@@ -637,6 +706,11 @@
+   formatHourRange,
+   clinicTodayYmd,
++  clinicTimeZone,
++  CHECK_IN_CLOSE,
++  clinicClock,
++  evaluateCheckInWindow,
++  walkInAppointmentTime,
+   loadUpcomingClosures,
+   summarizeOperatingHours,
+ };
+diff --git a/backend/services/staffCheckIn.js b/backend/services/staffCheckIn.js
+--- a/backend/services/staffCheckIn.js
++++ b/backend/services/staffCheckIn.js
+@@ -7,6 +7,7 @@
+ const rfidScanErrors = require("./rfidScanErrors");
+ const { withSavepoint, schemaError } = require("./postgresTxn");
++const clinicSchedule = require("./clinicSchedule");
+ 
+ const NO_WALK_IN_SLOTS_MESSAGE = patientBranchBooking.NO_WALK_IN_SLOTS_MESSAGE;
+ 
+@@ -36,6 +37,36 @@
+ function clinicTimezone() {
+   return process.env.CLINIC_TIMEZONE || "Asia/Manila";
+ }
++
++function checkInWindowError(evaluation) {
++  const error = new Error(evaluation.message || "Check-in is not available.");
++  error.status = 409;
++  error.reason = evaluation.reason;
++  return error;
++}
++
++async function loadTodayHours(client, now = new Date()) {
++  const today = clinicSchedule.clinicTodayYmd(now);
++  try {
++    const defaults = await clinicSchedule.loadDefaults(client);
++    const dayMap = await clinicSchedule.loadDayMap(client, today, today);
++    return clinicSchedule.resolveOperatingHours(today, dayMap.get(today), defaults);
++  } catch {
++    return clinicSchedule.resolveOperatingHours(today, null, clinicSchedule.DEFAULTS);
++  }
++}
++
++async function assertCheckInWindow(client, now = new Date()) {
++  const hours = await loadTodayHours(client, now);
++  const clock = clinicSchedule.clinicClock(now);
++  const evaluation = clinicSchedule.evaluateCheckInWindow(hours, clock);
++  if (!evaluation.ok) throw checkInWindowError(evaluation);
++  return { hours, clock, evaluation };
++}
+ 
+ function clinicYmd(date = new Date()) {
+   return date.toLocaleDateString("en-CA", { timeZone: clinicTimezone() });
+@@ -508,19 +539,24 @@
+ }
+ 
+-async function createWalkInAppointmentForPatient(client, patient, { branchId = null } = {}) {
++async function createWalkInAppointmentForPatient(client, patient, { branchId = null, now = new Date() } = {}) {
++  const { hours, clock } = await assertCheckInWindow(client, now);
+   const scopedBranchId = await concreteBranchId(client, branchId);
+-  let claimed;
+-  try {
+-    claimed = await patientBranchBooking.claimEarliestWalkInSlot(client, { branchId: scopedBranchId });
+-  } catch (error) {
+-    if (error?.code === "23505") {
+-      const conflict = new Error(NO_WALK_IN_SLOTS_MESSAGE);
+-      conflict.status = 409;
+-      conflict.errorCode = rfidScanErrors.RFID_ERROR_CODES.NO_WALK_IN_SLOT;
+-      throw conflict;
+-    }
+-    throw error;
+-  }
+-  const dentist = normalizeWalkInDentist(claimed.dentist);
++  const preferredTime = clinicSchedule.walkInAppointmentTime(hours, clock);
++  let claimed = null;
++  if (preferredTime) {
++    try {
++      claimed = await patientBranchBooking.claimEarliestWalkInSlot(client, { branchId: scopedBranchId });
++    } catch (error) {
++      if (error?.code === "23505") {
++        const conflict = new Error(NO_WALK_IN_SLOTS_MESSAGE);
++        conflict.status = 409;
++        conflict.errorCode = rfidScanErrors.RFID_ERROR_CODES.NO_WALK_IN_SLOT;
++        throw conflict;
++      }
++      throw error;
++    }
++  }
++  const dentist = claimed
++    ? normalizeWalkInDentist(claimed.dentist)
++    : normalizeWalkInDentist(await resolveWalkInDentist(client));
+ 
+   let inserted;
+   try {
+@@ -542,8 +587,8 @@
+           dentist.dentistId,
+           dentist.dentistName,
+-          claimed.date,
+-          claimed.time,
++          claimed?.date || clock.ymd,
++          claimed?.time || null,
+           800,
+           "Auto-created from RFID walk-in check-in.",
+           DEFAULT_WALK_IN_DENTIST_ID,
+@@ -809,6 +854,8 @@
+     };
+   }
+ 
++  await assertCheckInWindow(client, new Date());
++
+   const positionResult = await client.query(
+     `SELECT COALESCE(MAX(position), 0) + 1 AS next_position
+      FROM patient_portal_queue_entries
+@@ -990,6 +1037,7 @@
+   diagnoseMissingCheckInAppointment,
+   resolveAppointmentForCheckIn,
+   createWalkInAppointmentForPatient,
++  assertCheckInWindow,
+   findAppointmentsForRfidLookup,
+   findActiveQueueForPatient,
+   performStaffCheckIn,
+diff --git a/backend/test/clinicSchedule.test.js b/backend/test/clinicSchedule.test.js
+--- a/backend/test/clinicSchedule.test.js
++++ b/backend/test/clinicSchedule.test.js
+@@ -34,6 +34,26 @@
+   assert.equal(clinicSchedule.formatHourRange("00:00", "24:00"), "Open 24 hours");
+ });
+ 
++test("RFID and QR check-in stay open through 6:00 PM without adding 4:00–6:00 booking slots", () => {
++  const monday = clinicSchedule.resolveOperatingHours("2026-09-28", null);
++  assert.equal(monday.close, "16:00");
++  assert.equal(clinicSchedule.CHECK_IN_CLOSE, "18:00");
++  assert.equal(clinicSchedule.isSlotBookable(monday, clinicSchedule.DEFAULTS, new Map(), new Map(), "16:30"), false);
++  assert.equal(clinicSchedule.isSlotBookable(monday, clinicSchedule.DEFAULTS, new Map(), new Map(), "17:00"), false);
++
++  const atFour = clinicSchedule.clinicClock(new Date("2026-09-28T16:00:00+08:00"));
++  const atSix = clinicSchedule.clinicClock(new Date("2026-09-28T18:00:00+08:00"));
++  const afterSix = clinicSchedule.clinicClock(new Date("2026-09-28T18:00:01+08:00"));
++  const beforeOpen = clinicSchedule.clinicClock(new Date("2026-09-28T08:59:59+08:00"));
++
++  assert.equal(clinicSchedule.evaluateCheckInWindow(monday, atFour).ok, true);
++  assert.equal(clinicSchedule.evaluateCheckInWindow(monday, atSix).ok, true);
++  assert.equal(clinicSchedule.evaluateCheckInWindow(monday, afterSix).ok, false);
++  assert.equal(clinicSchedule.evaluateCheckInWindow(monday, beforeOpen).ok, false);
++  assert.equal(clinicSchedule.walkInAppointmentTime(monday, atFour), null);
++  assert.equal(clinicSchedule.walkInAppointmentTime(monday, clinicSchedule.clinicClock(new Date("2026-09-28T15:30:00+08:00"))), "15:30:00");
++});
++
+ test("explicit custom hours and closures override holidays", () => {
+   const custom = clinicSchedule.resolveOperatingHours("2026-09-29", {
+     mode: "custom",
+diff --git a/backend/test/publicClinicInfo.test.js b/backend/test/publicClinicInfo.test.js
+--- a/backend/test/publicClinicInfo.test.js
++++ b/backend/test/publicClinicInfo.test.js
+@@ -64,6 +64,7 @@
+     { date: info.hours.today.date, open: info.hours.today.open, close: info.hours.today.close, closed: info.hours.today.closed },
+     { date: "2026-10-22", open: "13:00", close: "16:00", closed: false }
+   );
++  assert.equal(info.hours.checkInClose, "18:00");
+   assert.deepEqual(
+     info.hours.exceptions.map((day) => [day.date, day.closed, day.isHoliday]),
+     [
+diff --git a/frontend/src/components/PatientQrCheckInScanner.jsx b/frontend/src/components/PatientQrCheckInScanner.jsx
+--- a/frontend/src/components/PatientQrCheckInScanner.jsx
++++ b/frontend/src/components/PatientQrCheckInScanner.jsx
+@@ -2,6 +2,7 @@
+ import { Camera, CheckCircle2, QrCode, X } from "lucide-react";
+ import { api } from "../api";
+ import { displayQueueStatus, extractWalkInQrToken } from "../utils/walkInQr";
++import { evaluateClinicCheckInWindow } from "../utils/clinicCheckInWindow";
+ import { openQrCamera, startQrFrameLoop } from "../utils/scanQrFromVideo";
+ 
+ export function PatientQrCheckInScanner({ onCheckedIn, compact = false }) {
+@@ -73,6 +74,11 @@
+       return;
+     }
+     if (busyRef.current) return;
++    const windowState = evaluateClinicCheckInWindow();
++    if (!windowState.ok) {
++      setError(windowState.message);
++      return;
++    }
+ 
+     busyRef.current = true;
+     setBusy(true);
+diff --git a/frontend/src/pages/StaffCheckInPage.jsx b/frontend/src/pages/StaffCheckInPage.jsx
+--- a/frontend/src/pages/StaffCheckInPage.jsx
++++ b/frontend/src/pages/StaffCheckInPage.jsx
+@@ -22,6 +22,7 @@
+   shouldSkipDuplicateToast,
+   staffReaderStatusLabel,
+ } from "../staffRfidFeedback";
++import { evaluateClinicCheckInWindow } from "../utils/clinicCheckInWindow";
+ 
+ const MONTHS = [
+   { value: 1, label: "January" },
+@@ -302,6 +303,14 @@
+     const tag = String(rawTag || "").trim();
+     if (!tag) return;
++    const windowState = evaluateClinicCheckInWindow();
++    if (!windowState.ok) {
++      setScannerState("error");
++      setError(windowState.message);
++      notifyOnce(windowState.message, "error");
++      setRfidCode("");
++      return;
++    }
+     setBusy(true);
+     setError("");
+     setScannerState("scanning");
+@@ -337,6 +346,11 @@
+ 
+   async function generateQr() {
++    const windowState = evaluateClinicCheckInWindow();
++    if (!windowState.ok) {
++      setQrError(windowState.message);
++      notifyOnce(windowState.message, "error");
++      return;
++    }
+     setBusy(true);
+     setQrError("");
+     try {
+@@ -407,6 +421,7 @@
+           <div>
+             <span className="eyebrow">Walk-in arrival</span>
+             <h2>Patient Check-In</h2>
++            <p>RFID and QR walk-in check-in stay open until 6:00 PM. Appointment booking still ends at 4:00 PM.</p>
+           </div>
+           <button className="button button--secondary" onClick={loadLog}>
+             <RefreshCw size={16} /> Refresh Log
+diff --git a/frontend/src/pages/WalkInCheckInPage.jsx b/frontend/src/pages/WalkInCheckInPage.jsx
+--- a/frontend/src/pages/WalkInCheckInPage.jsx
++++ b/frontend/src/pages/WalkInCheckInPage.jsx
+@@ -6,6 +6,7 @@
+ import { LoadingState } from "../components/UI";
+ import { useAuth } from "../useAuth";
+ import { displayQueueStatus } from "../utils/walkInQr";
++import { evaluateClinicCheckInWindow } from "../utils/clinicCheckInWindow";
+ 
+ export function WalkInCheckInPage() {
+   const { user, isLoading } = useAuth();
+@@ -51,6 +52,14 @@
+   }, [isLoading, user, token, sessionStatus?.status]);
+ 
+   async function redeem() {
++    const windowState = evaluateClinicCheckInWindow({
++      timeZone: sessionStatus?.timezone,
++      checkInClose: sessionStatus?.checkInClose,
++    });
++    if (!windowState.ok) {
++      setError(windowState.message);
++      return;
++    }
+     setBusy(true);
+     setError("");
+     try {
+@@ -75,7 +84,7 @@
+         <BrandMark />
+         <span className="eyebrow">Clinic walk-in</span>
+         <h1>Patient Check-In</h1>
+-        <p>Scan complete. Finish check-in with your patient account to join today’s queue.</p>
++        <p>Scan complete. Finish check-in with your patient account to join today’s queue. Walk-in check-in stays open until 6:00 PM.</p>
+ 
+         {error ? <p className="inline-alert inline-alert--error">{error}</p> : null}
+ 
+diff --git a/frontend/src/utils/clinicCheckInWindow.js b/frontend/src/utils/clinicCheckInWindow.js
+new file mode 100644
+--- /dev/null
++++ b/frontend/src/utils/clinicCheckInWindow.js
+@@ -0,0 +1,45 @@
++const CHECK_IN_CLOSE = "18:00";
++const DEFAULT_TIMEZONE = "Asia/Manila";
++
++function toMinutes(value) {
++  const match = String(value || "").trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
++  if (!match) return null;
++  return Number(match[1]) * 60 + Number(match[2]);
++}
++
++function clinicClock(now = new Date(), timeZone = DEFAULT_TIMEZONE) {
++  const parts = new Intl.DateTimeFormat("en-GB", {
++    timeZone: timeZone || DEFAULT_TIMEZONE,
++    hour: "2-digit",
++    minute: "2-digit",
++    second: "2-digit",
++    hourCycle: "h23",
++  }).formatToParts(now);
++  const value = (type) => Number(parts.find((part) => part.type === type)?.value);
++  return { minutes: value("hour") * 60 + value("minute"), seconds: value("second") || 0 };
++}
++
++export function evaluateClinicCheckInWindow({
++  now = new Date(),
++  timeZone = DEFAULT_TIMEZONE,
++  open = "09:00",
++  closed = false,
++  checkInClose = CHECK_IN_CLOSE,
++} = {}) {
++  if (closed) {
++    return { ok: false, message: "The clinic is closed today. Check-in is not available." };
++  }
++  const clock = clinicClock(now, timeZone);
++  const nowSec = clock.minutes * 60 + clock.seconds;
++  const openSec = (toMinutes(open) ?? 9 * 60) * 60;
++  const closeSec = (toMinutes(checkInClose) ?? 18 * 60) * 60;
++  if (nowSec < openSec) {
++    return { ok: false, message: "Walk-in check-in is not open yet." };
++  }
++  if (nowSec > closeSec) {
++    return { ok: false, message: "Walk-in check-in closed at 6:00 PM. Please come back during clinic hours." };
++  }
++  return { ok: true, message: null };
++}
++
++export { CHECK_IN_CLOSE, DEFAULT_TIMEZONE as CLINIC_TIMEZONE };
