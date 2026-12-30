@@ -127,6 +127,11 @@ export function DentistLayout() {
     "Dentist";
   const specialization = profile?.specialization || "Dental Specialist";
   const hasUnread = unreadNotifications > 0;
+  const selectedBranchName =
+    branchContext?.branch?.name ||
+    branchContext?.activeBranches?.find((branch) => String(branch.id) === selectedBranchId)?.name ||
+    "";
+  const branchLabel = selectedBranchName ? `DentaSync — ${selectedBranchName} Branch` : "DentaSync";
 
   return (
     <div className="dentist-shell">
@@ -179,13 +184,11 @@ export function DentistLayout() {
           <button className="dentist-menu-button" onClick={() => setIsOpen((open) => !open)} aria-label="Open dentist navigation">
             <Menu size={21} />
           </button>
-          <div>
-            <span className="dentist-header__badge">
-              {branchContext?.branch?.name || branchContext?.activeBranches?.find((branch) => String(branch.id) === selectedBranchId)?.name
-                ? `DentaSync — ${(branchContext.branch?.name || branchContext.activeBranches.find((branch) => String(branch.id) === selectedBranchId)?.name)} Branch`
-                : "DentaSync"}
+          <div className="dentist-header__brand">
+            <span className="dentist-header__badge" title={branchLabel}>
+              {branchLabel}
             </span>
-            <p>{date}</p>
+            <p className="dentist-header__date">{date}</p>
             {(branchContext?.activeBranches || []).length > 1 ? (
               <label>
                 Branch
