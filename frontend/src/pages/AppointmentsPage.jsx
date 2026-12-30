@@ -35,6 +35,7 @@ import {
   isPatientBookingPriceCopy,
 } from "../clinic/patientBookingDisplay";
 import { attachServiceVisual } from "../clinic/serviceVisuals";
+import { slotAvailabilityCaption } from "../utils/slotAvailability";
 
 const PERIOD_ORDER = ["Morning", "Afternoon", "Evening"];
 const MAX_BOOKING_SERVICES = 3;
@@ -1779,7 +1780,7 @@ export function AppointmentsPage() {
                         aria-pressed={form.appointmentTime === slot.time}
                         disabled={!slot.bookable}
                         aria-disabled={!slot.bookable}
-                        title={!slot.bookable ? "This time slot is fully booked" : undefined}
+                        title={!slot.bookable ? slotAvailabilityCaption(slot) : undefined}
                         onClick={() => {
                           if (!slot.bookable) return;
                           setForm((current) => ({ ...current, appointmentTime: slot.time }));
@@ -1787,9 +1788,7 @@ export function AppointmentsPage() {
                       >
                         <Clock3 size={15} /> {displayTime(slot.time)}
                         {!slot.bookable ? (
-                          <span className="time-slot__availability">
-                            {["booked", "full"].includes(slot.status) ? "Fully booked" : "Unavailable"}
-                          </span>
+                          <span className="time-slot__availability">{slotAvailabilityCaption(slot)}</span>
                         ) : null}
                       </button>
                     ))}

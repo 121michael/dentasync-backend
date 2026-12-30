@@ -195,7 +195,7 @@ test("one appointment can hold up to three services and reserves consecutive slo
       branchId: main.rows[0].id,
     },
   });
-  assert.equal(overlap.status, 409);
+  assert.equal(overlap.status, 201, JSON.stringify(overlap.body));
 
   const later = await request("POST", "/api/patient/appointments", {
     token: tokenFor(other.rows[0].id),

@@ -129,7 +129,9 @@ async function availabilityForBranch(db, { date, branchId, durationMinutes = 0 }
   const bookedTimes = await clinicSchedule.loadBookedTimes(db, date, scopedBranchId, defaults.slotMinutes);
   const dateOnlyCount = await clinicSchedule.loadDateOnlyCount(db, date, scopedBranchId, defaults.slotMinutes);
   const capacity = clinicSchedule.assessCapacity(hours, defaults, savedSlots, bookedTimes, dateOnlyCount);
-  const slots = clinicSchedule.buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount, durationMinutes);
+  const slots = clinicSchedule.buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount, durationMinutes, {
+    scheduleDate: date,
+  });
   return {
     date,
     branch: resolved.branch,
@@ -266,7 +268,9 @@ async function claimEarliestWalkInSlot(client, { branchId, catalog } = {}) {
   const savedSlots = await clinicSchedule.loadSlotMap(client, date, branchId);
   const bookedTimes = await clinicSchedule.loadBookedTimes(client, date, branchId);
   const dateOnlyCount = await clinicSchedule.loadDateOnlyCount(client, date, branchId);
-  const slots = clinicSchedule.buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount);
+  const slots = clinicSchedule.buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount, 0, {
+    scheduleDate: date,
+  });
   const available = slots.filter((slot) => slot.bookable && (!floor || slot.time >= floor));
   const dentistCatalog = Array.isArray(catalog) && catalog.length ? catalog : WALK_IN_DENTIST_CATALOG;
   for (const slot of available) {
@@ -325,7 +329,18 @@ async function assertPlaceAvailable(client, { branchId, date, time, ignoreAppoin
     if (occupied.some((slotTime) => Number(bookedTimes.get(slotTime) || 0) >= clinicSchedule.SLOT_CAPACITY)) {
       throw bookingError("That time slot is fully booked. Please choose another available slot.", 409);
     }
-    if (!clinicSchedule.isSlotBookable(hours, defaults, savedSlots, bookedTimes, time, dateOnlyCount, durationMinutes)) {
+    if (
+      !clinicSchedule.isSlotBookable(
+        hours,
+        defaults,
+        savedSlots,
+        bookedTimes,
+        time,
+        dateOnlyCount,
+        durationMinutes,
+        { scheduleDate: date }
+      )
+    ) {
       throw bookingError("That time is outside clinic hours or is not available. Please choose another slot.", 409);
     }
   } else if (!clinicSchedule.isDateOnlyBookable(hours, defaults, savedSlots, bookedTimes, dateOnlyCount)) {

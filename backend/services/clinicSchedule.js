@@ -97,6 +97,39 @@ function clinicTodayYmd(now = new Date()) {
   return now.toLocaleDateString("en-CA", { timeZone: process.env.CLINIC_TIMEZONE || "Asia/Manila" });
 }
 
+function clinicClockMinutes(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: process.env.CLINIC_TIMEZONE || "Asia/Manila",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(now);
+  const hour = Number(parts.find((part) => part.type === "hour")?.value);
+  const minute = Number(parts.find((part) => part.type === "minute")?.value);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
+  return hour * 60 + minute;
+}
+
+function isStartTimePast(scheduleDate, time, now = new Date()) {
+  if (!isIsoDate(scheduleDate)) return false;
+  const today = clinicTodayYmd(now);
+  if (scheduleDate > today) return false;
+  if (scheduleDate < today) return true;
+  const start = toMinutes(time);
+  const current = clinicClockMinutes(now);
+  return start != null && current != null && start <= current;
+}
+
+function segmentBlocker(time, savedSlots, bookedTimes) {
+  if (savedSlots.get(time) === "unavailable") {
+    return { reason: "unavailable", time };
+  }
+  if (Number(bookedTimes.get(time) || 0) >= SLOT_CAPACITY) {
+    return { reason: "capacity", time };
+  }
+  return null;
+}
+
 function compactHours(open, close) {
   if (!open || !close) return "Closed";
   if (open === "00:00" && close === "24:00") return "24h";
@@ -238,7 +271,7 @@ function consecutiveSlotTimes(startTime, count, open, close, slotMinutes = DEFAU
   const index = times.indexOf(start);
   if (!start || index < 0) return null;
   const slice = times.slice(index, index + needed);
-  return slice.length ? slice : null;
+  return slice.length === needed ? slice : null;
 }
 
 function addOccupiedTimes(bookedTimes, startTime, durationMinutes, slotMinutes = DEFAULTS.slotMinutes) {
@@ -578,29 +611,55 @@ function assessCapacity(hours, defaults, savedSlots, bookedTimes, dateOnlyCount 
   };
 }
 
-function buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount = 0, durationMinutes = 0) {
+function buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount = 0, durationMinutes = 0, options = {}) {
   if (hours.closed) return [];
   const times = generateSlotTimes(hours.open, hours.close, defaults.slotMinutes);
-  const capacity = assessCapacity(hours, defaults, savedSlots, bookedTimes, dateOnlyCount);
   const needed = slotsNeededForDuration(durationMinutes, defaults.slotMinutes);
+  const scheduleDate = options.scheduleDate;
+  const now = options.now;
   return times.map((time) => {
     const bookedCount = Number(bookedTimes.get(time) || 0) || 0;
     const booked = bookedCount >= SLOT_CAPACITY;
-    const saved = savedSlots.get(time);
     let status = "available";
-    if (booked) status = "booked";
-    else if (saved === "unavailable") status = "unavailable";
-    else if (capacity.remaining <= 0) status = "full";
-    const block = consecutiveSlotTimes(time, needed, hours.open, hours.close, defaults.slotMinutes);
-    const consecutiveOpen =
-      needed <= 1 ||
-      (block &&
-        block.every((slotTime) => {
-          if (slotTime === time) return status === "available";
-          const laterFull = Number(bookedTimes.get(slotTime) || 0) >= SLOT_CAPACITY;
-          const laterSaved = savedSlots.get(slotTime);
-          return !laterFull && laterSaved !== "unavailable";
-        }));
+    let bookable = true;
+    let reason = null;
+    let availabilityLabel = "";
+    let blockedByTime = null;
+
+    if (isStartTimePast(scheduleDate, time, now)) {
+      status = booked ? "booked" : "unavailable";
+      bookable = false;
+      reason = booked ? "capacity" : "past";
+      availabilityLabel = booked ? "Fully booked" : "Unavailable";
+    } else {
+      const block = consecutiveSlotTimes(time, needed, hours.open, hours.close, defaults.slotMinutes);
+      const own = segmentBlocker(time, savedSlots, bookedTimes);
+      if (!block || block.length < needed) {
+        bookable = false;
+        reason = own?.reason || "closed";
+        status = own?.reason === "capacity" ? "booked" : "unavailable";
+        availabilityLabel = status === "booked" ? "Fully booked" : "Unavailable";
+        blockedByTime = own?.time || null;
+      } else {
+        const blocker = block.map((slotTime) => segmentBlocker(slotTime, savedSlots, bookedTimes)).find(Boolean);
+        if (blocker) {
+          bookable = false;
+          reason = blocker.reason;
+          blockedByTime = blocker.time;
+          if (blocker.time === time) {
+            status = blocker.reason === "capacity" ? "booked" : "unavailable";
+            availabilityLabel = status === "booked" ? "Fully booked" : "Unavailable";
+          } else {
+            status = "available";
+            availabilityLabel =
+              blocker.reason === "capacity"
+                ? `${formatClock(blocker.time)} fully booked`
+                : `${formatClock(blocker.time)} unavailable`;
+          }
+        }
+      }
+    }
+
     return {
       time,
       period: slotPeriod(time),
@@ -610,15 +669,18 @@ function buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount = 0,
       capacity: SLOT_CAPACITY,
       remaining: Math.max(0, SLOT_CAPACITY - bookedCount),
       slotsNeeded: needed,
-      bookable: status === "available" && Boolean(consecutiveOpen),
+      bookable,
+      reason,
+      blockedByTime,
+      availabilityLabel,
     };
   });
 }
 
-function isSlotBookable(hours, defaults, savedSlots, bookedTimes, appointmentTime, dateOnlyCount = 0, durationMinutes = 0) {
+function isSlotBookable(hours, defaults, savedSlots, bookedTimes, appointmentTime, dateOnlyCount = 0, durationMinutes = 0, options = {}) {
   const time = normalizeTime(appointmentTime);
   if (!time || hours.closed) return false;
-  const slot = buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount, durationMinutes).find(
+  const slot = buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount, durationMinutes, options).find(
     (item) => item.time === time
   );
   return Boolean(slot?.bookable);

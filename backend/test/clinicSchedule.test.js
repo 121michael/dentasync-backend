@@ -77,9 +77,54 @@ test("slots are generated inside operating hours and skip booked or unavailable 
   );
   assert.equal(full.find((slot) => slot.time === "11:00").bookable, false);
   assert.equal(full.find((slot) => slot.time === "11:00").status, "booked");
+  assert.equal(full.find((slot) => slot.time === "11:00").availabilityLabel, "Fully booked");
   assert.equal(clinicSchedule.isSlotBookable(hours, clinicSchedule.DEFAULTS, new Map(), new Map(), "16:00"), false);
   assert.equal(
     clinicSchedule.isSlotBookable({ ...hours, closed: true }, clinicSchedule.DEFAULTS, new Map(), new Map(), "11:00"),
     false
   );
+});
+
+test("90-minute starts stay open until a required 30-minute segment reaches capacity 2", () => {
+  const hours = { closed: false, open: "09:00", close: "16:00" };
+  const oneAtTen = clinicSchedule.buildSlots(
+    hours,
+    clinicSchedule.DEFAULTS,
+    new Map(),
+    new Map([["10:00", 1]]),
+    0,
+    90
+  );
+  assert.equal(oneAtTen.find((slot) => slot.time === "09:00").bookable, true);
+  assert.equal(oneAtTen.find((slot) => slot.time === "09:30").bookable, true);
+  assert.equal(oneAtTen.find((slot) => slot.time === "10:00").bookable, true);
+  assert.equal(oneAtTen.find((slot) => slot.time === "10:00").status, "available");
+
+  const twoAtTen = clinicSchedule.buildSlots(
+    hours,
+    clinicSchedule.DEFAULTS,
+    new Map(),
+    new Map([["10:00", 2]]),
+    0,
+    90
+  );
+  assert.equal(twoAtTen.find((slot) => slot.time === "09:00").bookable, false);
+  assert.equal(twoAtTen.find((slot) => slot.time === "09:00").status, "available");
+  assert.equal(twoAtTen.find((slot) => slot.time === "09:00").availabilityLabel, "10:00 AM fully booked");
+  assert.equal(twoAtTen.find((slot) => slot.time === "09:30").availabilityLabel, "10:00 AM fully booked");
+  assert.equal(twoAtTen.find((slot) => slot.time === "10:00").status, "booked");
+  assert.equal(twoAtTen.find((slot) => slot.time === "10:00").availabilityLabel, "Fully booked");
+  assert.equal(twoAtTen.find((slot) => slot.time === "10:30").bookable, true);
+});
+
+test("past start times are unavailable without marking an empty slot fully booked", () => {
+  const hours = { closed: false, open: "09:00", close: "16:00" };
+  const now = new Date("2026-12-31T04:10:00.000Z");
+  const slots = clinicSchedule.buildSlots(hours, clinicSchedule.DEFAULTS, new Map(), new Map(), 0, 30, {
+    scheduleDate: "2026-12-31",
+    now,
+  });
+  assert.equal(slots.find((slot) => slot.time === "09:00").bookable, false);
+  assert.equal(slots.find((slot) => slot.time === "09:00").availabilityLabel, "Unavailable");
+  assert.equal(slots.find((slot) => slot.time === "12:30").bookable, true);
 });

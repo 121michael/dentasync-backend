@@ -38,10 +38,15 @@ test("consecutive slots keep a multi-service duration as one block", () => {
   const open = clinicSchedule.buildSlots(hours, defaults, saved, new Map(), 0, 90);
   assert.equal(open.find((slot) => slot.time === "09:00").bookable, true);
   assert.equal(open.find((slot) => slot.time === "09:00").slotsNeeded, 3);
-  assert.equal(open.find((slot) => slot.time === "11:00").bookable, true);
+  assert.equal(open.find((slot) => slot.time === "10:00").bookable, true);
+  assert.equal(open.find((slot) => slot.time === "11:00").bookable, false);
+  assert.equal(open.find((slot) => slot.time === "11:00").availabilityLabel, "Unavailable");
 
-  const blocked = clinicSchedule.buildSlots(hours, defaults, saved, new Map([["09:30", 1]]), 0, 90);
+  const shared = clinicSchedule.buildSlots(hours, defaults, saved, new Map([["09:30", 1]]), 0, 90);
+  assert.equal(shared.find((slot) => slot.time === "09:00").bookable, true);
+  const blocked = clinicSchedule.buildSlots(hours, defaults, saved, new Map([["09:30", 2]]), 0, 90);
   assert.equal(blocked.find((slot) => slot.time === "09:00").bookable, false);
+  assert.equal(blocked.find((slot) => slot.time === "09:00").availabilityLabel, "9:30 AM fully booked");
   assert.equal(blocked.find((slot) => slot.time === "10:00").bookable, true);
   assert.deepEqual(clinicSchedule.consecutiveSlotTimes("09:00", 3, "09:00", "12:00", 30), [
     "09:00",

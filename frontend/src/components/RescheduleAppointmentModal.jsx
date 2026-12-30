@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { CalendarDays, Clock3, X } from "lucide-react";
 import { api } from "../api";
 import { clinicTodayYmd } from "../utils/appointmentStatus";
+import { slotAvailabilityCaption } from "../utils/slotAvailability";
 
 const PERIOD_ORDER = ["Morning", "Afternoon", "Evening"];
 
@@ -124,7 +125,7 @@ export function RescheduleAppointmentModal({ appointment, busy, error, onClose, 
               className={`time-slot ${time === slot.time ? "is-selected" : ""} ${!slot.bookable ? "is-full" : ""}`}
               disabled={!slot.bookable || busy}
               aria-disabled={!slot.bookable}
-              title={!slot.bookable ? "This time slot is fully booked" : undefined}
+              title={!slot.bookable ? slotAvailabilityCaption(slot) : undefined}
               onClick={() => {
                 if (!slot.bookable) return;
                 setTime(slot.time);
@@ -132,9 +133,7 @@ export function RescheduleAppointmentModal({ appointment, busy, error, onClose, 
             >
               <Clock3 size={15} /> {displayTime(slot.time)}
               {!slot.bookable ? (
-                <span className="time-slot__availability">
-                  {["booked", "full"].includes(slot.status) ? "Fully booked" : "Unavailable"}
-                </span>
+                <span className="time-slot__availability">{slotAvailabilityCaption(slot)}</span>
               ) : null}
             </button>
           ))}

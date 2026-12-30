@@ -41,7 +41,8 @@ test("date-only bookings consume a place without reserving a clock time", () => 
   assert.equal(held.filter((slot) => slot.bookable).length, 2);
   assert.equal(held.some((slot) => slot.booked), false);
   const full = clinicSchedule.buildSlots(hours, defaults, saved, booked, 2);
-  assert.equal(full.every((slot) => slot.status === "full"), true);
+  assert.equal(full.every((slot) => slot.bookable), true);
+  assert.equal(full.some((slot) => slot.status === "full"), false);
   assert.equal(clinicSchedule.isDateOnlyBookable(hours, defaults, saved, booked, 2), false);
 });
 

@@ -3205,6 +3205,7 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 
 .time-slot {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 0.3rem;
@@ -3226,8 +3227,11 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 }
 
 .time-slot__availability {
+  flex: 1 0 100%;
   font-size: 0.68rem;
   font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
 }
 
 .time-slot.is-full,
