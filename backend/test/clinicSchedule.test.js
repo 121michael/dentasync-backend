@@ -40,6 +40,26 @@ test("explicit custom hours and closures override holidays", () => {
   assert.equal(closed.closed, true);
 });
 
+test("RFID and QR check-in stay open through 6:00 PM without adding 4:00–6:00 booking slots", () => {
+  const monday = clinicSchedule.resolveOperatingHours("2026-09-28", null);
+  assert.equal(monday.close, "16:00");
+  assert.equal(clinicSchedule.CHECK_IN_CLOSE, "18:00");
+  assert.equal(clinicSchedule.isSlotBookable(monday, clinicSchedule.DEFAULTS, new Map(), new Map(), "16:30"), false);
+  assert.equal(clinicSchedule.isSlotBookable(monday, clinicSchedule.DEFAULTS, new Map(), new Map(), "17:00"), false);
+
+  const atFour = clinicSchedule.clinicClock(new Date("2026-09-28T16:00:00+08:00"));
+  const atSix = clinicSchedule.clinicClock(new Date("2026-09-28T18:00:00+08:00"));
+  const afterSix = clinicSchedule.clinicClock(new Date("2026-09-28T18:00:01+08:00"));
+  const beforeOpen = clinicSchedule.clinicClock(new Date("2026-09-28T08:59:59+08:00"));
+
+  assert.equal(clinicSchedule.evaluateCheckInWindow(monday, atFour).ok, true);
+  assert.equal(clinicSchedule.evaluateCheckInWindow(monday, atSix).ok, true);
+  assert.equal(clinicSchedule.evaluateCheckInWindow(monday, afterSix).ok, false);
+  assert.equal(clinicSchedule.evaluateCheckInWindow(monday, beforeOpen).ok, false);
+  assert.equal(clinicSchedule.walkInAppointmentTime(monday, atFour), null);
+  assert.equal(clinicSchedule.walkInAppointmentTime(monday, clinicSchedule.clinicClock(new Date("2026-09-28T15:30:00+08:00"))), "15:30:00");
+});
+
 test("slots are generated inside operating hours and skip booked or unavailable times", () => {
   const hours = clinicSchedule.resolveOperatingHours("2026-09-29", {
     mode: "custom",

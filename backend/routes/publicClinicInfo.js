@@ -80,6 +80,7 @@ async function buildPublicClinicInfo({ db, services = [], hmoProviders = [], now
         { id: "holiday", days: [], open: defaults.holidayOpen, close: defaults.holidayClose },
       ],
       today: publicHours(today, clinicSchedule.resolveOperatingHours(today, dayMap.get(today), defaults)),
+      checkInClose: clinicSchedule.CHECK_IN_CLOSE,
       exceptions,
     },
     services: services.map((service) => ({

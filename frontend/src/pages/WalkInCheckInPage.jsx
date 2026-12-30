@@ -6,6 +6,7 @@ import { BrandMark } from "../components/BrandMark";
 import { LoadingState } from "../components/UI";
 import { useAuth } from "../useAuth";
 import { displayQueueStatus } from "../utils/walkInQr";
+import { evaluateClinicCheckInWindow } from "../utils/clinicCheckInWindow";
 
 export function WalkInCheckInPage() {
   const { user, isLoading } = useAuth();
@@ -59,6 +60,14 @@ export function WalkInCheckInPage() {
   }, [isLoading, user, token, sessionStatus?.status]);
 
   async function redeem() {
+    const windowState = evaluateClinicCheckInWindow({
+      timeZone: sessionStatus?.timezone,
+      checkInClose: sessionStatus?.checkInClose,
+    });
+    if (!windowState.ok) {
+      setError(windowState.message);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -85,7 +94,7 @@ export function WalkInCheckInPage() {
         <BrandMark />
         <span className="eyebrow">Clinic walk-in</span>
         <h1>Patient Check-In</h1>
-        <p>Scan complete. Finish check-in with your patient account to join today’s queue.</p>
+        <p>Scan complete. Finish check-in with your patient account to join today’s queue. Walk-in check-in stays open until 6:00 PM.</p>
 
         {error ? <p className="inline-alert inline-alert--error">{error}</p> : null}
 

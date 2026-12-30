@@ -63,8 +63,81 @@ function formatHourRange(open, close) {
   return `${start}–${end}`;
 }
 
+function clinicTimeZone() {
+  return process.env.CLINIC_TIMEZONE || "Asia/Manila";
+}
+
 function clinicTodayYmd(now = new Date()) {
-  return now.toLocaleDateString("en-CA", { timeZone: process.env.CLINIC_TIMEZONE || "Asia/Manila" });
+  return now.toLocaleDateString("en-CA", { timeZone: clinicTimeZone() });
+}
+
+// Bookable appointment slots still end at weekday/weekend close (4:00 PM).
+// RFID and QR walk-in check-in stay open until 6:00 PM clinic time.
+const CHECK_IN_CLOSE = "18:00";
+
+function clinicClock(now = new Date(), timeZone = clinicTimeZone()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const value = (type) => parts.find((part) => part.type === type)?.value;
+  const time = `${value("hour")}:${value("minute")}`;
+  const seconds = Number(value("second")) || 0;
+  return {
+    ymd: `${value("year")}-${value("month")}-${value("day")}`,
+    time,
+    timeWithSeconds: `${time}:${String(seconds).padStart(2, "0")}`,
+    minutes: toMinutes(time),
+    seconds,
+    timeZone,
+  };
+}
+
+function clockTotalSeconds(clock) {
+  return (Number(clock.minutes) || 0) * 60 + (Number(clock.seconds) || 0);
+}
+
+function evaluateCheckInWindow(hours, clock) {
+  if (!hours || hours.closed) {
+    return {
+      ok: false,
+      reason: "closed",
+      message: "The clinic is closed today. Check-in is not available.",
+    };
+  }
+  const nowSec = clockTotalSeconds(clock);
+  const openSec = (toMinutes(hours.open) ?? 0) * 60;
+  const closeSec = (toMinutes(CHECK_IN_CLOSE) ?? 18 * 60) * 60;
+  if (nowSec < openSec) {
+    return {
+      ok: false,
+      reason: "before_open",
+      message: `Walk-in check-in opens at ${formatClock(hours.open)}.`,
+    };
+  }
+  if (nowSec > closeSec) {
+    return {
+      ok: false,
+      reason: "after_close",
+      message: "Walk-in check-in closed at 6:00 PM. Please come back during clinic hours.",
+    };
+  }
+  return { ok: true, reason: "open", message: null };
+}
+
+function walkInAppointmentTime(hours, clock) {
+  if (!hours || hours.closed) return null;
+  const bookingClose = toMinutes(hours.close);
+  if (bookingClose == null || clock.minutes >= bookingClose) {
+    return null;
+  }
+  return clock.timeWithSeconds || `${clock.time}:00`;
 }
 
 function compactHours(open, close) {
@@ -570,6 +643,11 @@ async function summarizeOperatingHours(db, now = new Date()) {
 
 module.exports = {
   DEFAULTS,
+  CHECK_IN_CLOSE,
+  clinicTimeZone,
+  clinicClock,
+  evaluateCheckInWindow,
+  walkInAppointmentTime,
   isIsoDate,
   normalizeTime,
   weekdayIndex,

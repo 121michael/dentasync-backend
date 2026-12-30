@@ -190,9 +190,26 @@ app.get("/api/public/walk-in-check-in/:token", async (req, res) => {
         expiresAt: validity.session?.expires_at || null,
       });
     }
+    const staffCheckIn = require("./services/staffCheckIn");
+    const clinicSchedule = require("./services/clinicSchedule");
+    try {
+      await staffCheckIn.assertCheckInWindow(db);
+    } catch (windowError) {
+      if (windowError.status === 409) {
+        return res.status(409).json({
+          status: "closed",
+          message: windowError.message,
+          checkInClose: clinicSchedule.CHECK_IN_CLOSE,
+          timezone: clinicSchedule.clinicTimeZone(),
+        });
+      }
+      throw windowError;
+    }
     return res.json({
       status: "valid",
       expiresAt: validity.session.expires_at,
+      checkInClose: clinicSchedule.CHECK_IN_CLOSE,
+      timezone: clinicSchedule.clinicTimeZone(),
       message: "Sign in with your patient account to complete clinic check-in.",
     });
   } catch (error) {

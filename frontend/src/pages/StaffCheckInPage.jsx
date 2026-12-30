@@ -15,6 +15,7 @@ import { EmptyState, ErrorState, LoadingState } from "../components/UI";
 import { StaffModal, StaffStatusBadge } from "../components/StaffUI";
 import { useStaffUi } from "../components/StaffLayout";
 import { formatStaffDateTime, formatStaffLogDate, formatStaffLogTime, formatStaffTime } from "../staffUtils";
+import { evaluateClinicCheckInWindow } from "../utils/clinicCheckInWindow";
 
 const MONTHS = [
   { value: 1, label: "January" },
@@ -258,6 +259,14 @@ export function StaffCheckInPage() {
   async function runRfidCheckIn(rawTag) {
     const tag = String(rawTag || "").trim();
     if (!tag) return;
+    const windowState = evaluateClinicCheckInWindow();
+    if (!windowState.ok) {
+      setScannerState("error");
+      setError(windowState.message);
+      pushToast(windowState.message, "error");
+      setRfidCode("");
+      return;
+    }
     setBusy(true);
     setError("");
     setScannerState("scanning");
@@ -291,6 +300,12 @@ export function StaffCheckInPage() {
   }
 
   async function generateQr() {
+    const windowState = evaluateClinicCheckInWindow();
+    if (!windowState.ok) {
+      setError(windowState.message);
+      pushToast(windowState.message, "error");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -357,6 +372,7 @@ export function StaffCheckInPage() {
           <div>
             <span className="eyebrow">Walk-in arrival</span>
             <h2>Patient Check-In</h2>
+            <p>RFID and QR walk-in check-in stay open until 6:00 PM. Appointment booking still ends at 4:00 PM.</p>
           </div>
           <button className="button button--secondary" onClick={loadLog}>
             <RefreshCw size={16} /> Refresh Log

@@ -5,6 +5,7 @@ const { safeRecalculateQueueWaitEstimates } = require("./queueWaitPrediction");
 const queueNumbers = require("./queueNumbers");
 const branchAccess = require("./branchAccess");
 const branchCheckIn = require("./branchCheckIn");
+const clinicSchedule = require("./clinicSchedule");
 
 function stringValue(value, maxLength = 500) {
   if (typeof value !== "string" && typeof value !== "number") {
@@ -30,7 +31,33 @@ function numericId(value) {
 }
 
 function clinicTimezone() {
-  return process.env.CLINIC_TIMEZONE || "Asia/Manila";
+  return clinicSchedule.clinicTimeZone();
+}
+
+function checkInWindowError(evaluation) {
+  const error = new Error(evaluation.message || "Check-in is not available.");
+  error.status = 409;
+  error.reason = evaluation.reason;
+  return error;
+}
+
+async function loadTodayHours(client, now = new Date()) {
+  const today = clinicSchedule.clinicTodayYmd(now);
+  try {
+    const defaults = await clinicSchedule.loadDefaults(client);
+    const dayMap = await clinicSchedule.loadDayMap(client, today, today);
+    return clinicSchedule.resolveOperatingHours(today, dayMap.get(today), defaults);
+  } catch {
+    return clinicSchedule.resolveOperatingHours(today, null, clinicSchedule.DEFAULTS);
+  }
+}
+
+async function assertCheckInWindow(client, now = new Date()) {
+  const hours = await loadTodayHours(client, now);
+  const clock = clinicSchedule.clinicClock(now);
+  const evaluation = clinicSchedule.evaluateCheckInWindow(hours, clock);
+  if (!evaluation.ok) throw checkInWindowError(evaluation);
+  return { hours, clock, evaluation };
 }
 
 function clinicYmd(date = new Date()) {
@@ -583,17 +610,20 @@ async function ensureAppointmentLinkedToCatalogDentist(client, appointment) {
     return appointment;
   }
   const dentist = normalizeWalkInDentist(await resolveWalkInDentist(client));
-  const slot = await nextOpenWalkInSlot(
-    client,
-    dentist.dentistId,
-    appointment.appointment_date,
-    appointment.appointment_time || "09:00:00"
-  );
+  const hasTime = Boolean(appointment.appointment_time);
+  const slot = hasTime
+    ? await nextOpenWalkInSlot(
+        client,
+        dentist.dentistId,
+        appointment.appointment_date,
+        appointment.appointment_time
+      )
+    : null;
   const updated = await client.query(
     `UPDATE patient_portal_appointments
      SET dentist_id = COALESCE(NULLIF(BTRIM($1), ''), $5),
          dentist_name = COALESCE(NULLIF(BTRIM($2), ''), $6),
-         appointment_time = $3::time,
+         appointment_time = COALESCE($3::time, appointment_time),
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $4
      RETURNING *`,
@@ -613,22 +643,14 @@ async function ensureAppointmentLinkedToCatalogDentist(client, appointment) {
   return row;
 }
 
-async function createWalkInAppointmentForPatient(client, patient, { branchId = null } = {}) {
-  const clinicTz = process.env.CLINIC_TIMEZONE || "Asia/Manila";
-  const clock = await client.query(
-    `SELECT (CURRENT_TIMESTAMP AT TIME ZONE $1)::date AS clinic_today,
-            TO_CHAR((CURRENT_TIMESTAMP AT TIME ZONE $1), 'HH24:MI:SS') AS clinic_time`,
-    [clinicTz]
-  );
-  const appointmentDate = clock.rows[0].clinic_today;
-  const preferredTime = clock.rows[0].clinic_time;
+async function createWalkInAppointmentForPatient(client, patient, { branchId = null, now = new Date() } = {}) {
+  const { hours, clock } = await assertCheckInWindow(client, now);
+  const appointmentDate = clock.ymd;
   const dentist = normalizeWalkInDentist(await resolveWalkInDentist(client));
-  const appointmentTime = await nextOpenWalkInSlot(
-    client,
-    dentist.dentistId,
-    appointmentDate,
-    preferredTime
-  );
+  const preferredTime = clinicSchedule.walkInAppointmentTime(hours, clock);
+  const appointmentTime = preferredTime
+    ? await nextOpenWalkInSlot(client, dentist.dentistId, appointmentDate, preferredTime)
+    : null;
 
   const scopedBranchId = await concreteBranchId(client, branchId);
   const inserted = await client.query(
@@ -689,7 +711,7 @@ async function findTodayAppointmentOutsideBranch(client, patientId, branchId) {
   }
 }
 
-async function resolveAppointmentForCheckIn(client, patient, { allowWalkIn = false, branchId = null } = {}) {
+async function resolveAppointmentForCheckIn(client, patient, { allowWalkIn = false, branchId = null, now = new Date() } = {}) {
   let existing = await findAppointmentForCheckIn(client, { patientId: patient.id, branchId });
   if (!existing) {
     const elsewhere = await findTodayAppointmentOutsideBranch(client, patient.id, branchId);
@@ -708,7 +730,7 @@ async function resolveAppointmentForCheckIn(client, patient, { allowWalkIn = fal
   if (!allowWalkIn) {
     return { appointment: null, walkInCreated: false };
   }
-  const appointment = await createWalkInAppointmentForPatient(client, patient, { branchId });
+  const appointment = await createWalkInAppointmentForPatient(client, patient, { branchId, now });
   return { appointment, walkInCreated: true };
 }
 
@@ -893,7 +915,7 @@ async function insertQueueEntry(client, { userId, appointmentId, token, position
   }
 }
 
-async function performStaffCheckIn(client, { appointment, staff, notifyClinicStaff, notifyClinicDentists, checkInMethod = "rfid", branchId = null, patientId = null }) {
+async function performStaffCheckIn(client, { appointment, staff, notifyClinicStaff, notifyClinicDentists, checkInMethod = "rfid", branchId = null, patientId = null, now = new Date() }) {
   const scopedBranchId = (await concreteBranchId(client, branchId)) || appointment.branch_id || null;
   if (!scopedBranchId) {
     const error = new Error("This check-in has no clinic branch.");
@@ -925,6 +947,8 @@ async function performStaffCheckIn(client, { appointment, staff, notifyClinicSta
       appointment,
     };
   }
+
+  await assertCheckInWindow(client, now);
 
   const positionResult = await client.query(
     `SELECT COALESCE(MAX(position), 0) + 1 AS next_position
@@ -1051,6 +1075,8 @@ module.exports = {
   diagnoseMissingCheckInAppointment,
   resolveAppointmentForCheckIn,
   createWalkInAppointmentForPatient,
+  assertCheckInWindow,
+  loadTodayHours,
   findAppointmentsForRfidLookup,
   findActiveQueueForPatient,
   performStaffCheckIn,

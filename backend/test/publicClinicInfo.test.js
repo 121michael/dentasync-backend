@@ -26,6 +26,9 @@ function fakeDb({ clinic = null, schedule = null, days = [], missingTables = fal
       if (sql.includes("FROM clinic_schedule_days")) {
         return { rows: days };
       }
+      if (sql.includes("FROM clinic_branches")) {
+        return { rows: [] };
+      }
       throw new Error(`Unexpected query: ${sql}`);
     },
   };
@@ -61,6 +64,7 @@ test("public clinic info reflects the Admin clinic schedule, overrides, and save
     { date: info.hours.today.date, open: info.hours.today.open, close: info.hours.today.close, closed: info.hours.today.closed },
     { date: "2026-10-22", open: "13:00", close: "16:00", closed: false }
   );
+  assert.equal(info.hours.checkInClose, "18:00");
   assert.deepEqual(
     info.hours.exceptions.map((day) => [day.date, day.closed, day.isHoliday]),
     [

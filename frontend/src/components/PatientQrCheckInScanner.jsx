@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Camera, CheckCircle2, QrCode, X } from "lucide-react";
 import { api } from "../api";
 import { displayQueueStatus, extractWalkInQrToken } from "../utils/walkInQr";
+import { evaluateClinicCheckInWindow } from "../utils/clinicCheckInWindow";
 import { openQrCamera, startQrFrameLoop } from "../utils/scanQrFromVideo";
 
 export function PatientQrCheckInScanner({ onCheckedIn, compact = false }) {
@@ -76,6 +77,11 @@ export function PatientQrCheckInScanner({ onCheckedIn, compact = false }) {
       return;
     }
     if (busyRef.current) return;
+    const windowState = evaluateClinicCheckInWindow();
+    if (!windowState.ok) {
+      setError(windowState.message);
+      return;
+    }
 
     busyRef.current = true;
     setBusy(true);

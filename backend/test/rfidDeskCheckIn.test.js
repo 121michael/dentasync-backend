@@ -103,6 +103,31 @@ test("public RFID routes fail closed, then accept a matching handshake and a reg
             ],
           };
         }
+        if (text.includes("clinic_rfid_readers")) {
+          return {
+            rows: [
+              {
+                id: 1,
+                branch_id: 1,
+                label: "desk",
+                name: "Main",
+                status: "active",
+                rfid_enabled: true,
+              },
+            ],
+          };
+        }
+        if (text.includes("FROM clinic_branches") || text.includes("clinic_branches WHERE")) {
+          return {
+            rows: [{ id: 1, name: "Main", status: "active", is_main: true, rfid_enabled: true, qr_enabled: true }],
+          };
+        }
+        if (text.includes("AS is_today")) {
+          return { rows: [{ is_today: true }] };
+        }
+        if (text.includes("admin_portal_settings") || text.includes("clinic_schedule_days")) {
+          return { rows: [] };
+        }
         if (text.includes("patient_portal_queue_entries") && text.includes("queue.user_id")) {
           return {
             rows: [

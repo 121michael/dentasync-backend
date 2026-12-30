@@ -2240,7 +2240,7 @@ function createStaffPortalRouter({
             },
           });
         }
-        const allowWalkIn = false;
+        const allowWalkIn = method === "rfid" || method === "qr";
         const resolved = await staffCheckIn.resolveAppointmentForCheckIn(client, patient, {
           allowWalkIn,
           branchId: req.branchAccess?.activeBranch?.id || null,
@@ -2441,6 +2441,14 @@ function createStaffPortalRouter({
         if (!settings.legacy && settings.row && !settings.row.qr_enabled) {
           return res.status(409).json({ message: "QR check-in is turned off for this clinic branch." });
         }
+      }
+      try {
+        await staffCheckIn.assertCheckInWindow(db);
+      } catch (windowError) {
+        if (windowError.status === 409) {
+          return res.status(409).json({ message: windowError.message });
+        }
+        throw windowError;
       }
       const session = await staffWalkInQr.createWalkInQrSession(db, {
         staffId: req.staff.id,
