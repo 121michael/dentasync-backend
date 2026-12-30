@@ -1,8 +1,8 @@
 diff --git a/backend/routes/publicClinicInfo.js b/backend/routes/publicClinicInfo.js
 --- a/backend/routes/publicClinicInfo.js
 +++ b/backend/routes/publicClinicInfo.js
-@@ -86,6 +86,7 @@
-     })),
+@@ -73,6 +73,7 @@
+       : [],
      hours: {
        timezone: process.env.CLINIC_TIMEZONE || "Asia/Manila",
 +      checkInClose: clinicSchedule.CHECK_IN_CLOSE,
@@ -30,9 +30,7 @@ diff --git a/backend/routes/staffPortal.js b/backend/routes/staffPortal.js
 diff --git a/backend/server.js b/backend/server.js
 --- a/backend/server.js
 +++ b/backend/server.js
-@@ -226,6 +226,20 @@
-           ? "This QR code is no longer active."
-           : "This QR code is not valid.",
+@@ -197,9 +197,25 @@
          expiresAt: validity.session?.expires_at || null,
        });
      }
